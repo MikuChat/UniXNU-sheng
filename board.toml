@@ -11,7 +11,7 @@
 
 ["userdata"]
 "first_lba" = 3094592
-"last_lba" = 64007162
+"last_lba" = 30669818
 "lba_bytes" = 4096
 
 
@@ -64,7 +64,7 @@
 tool = "scripts/build-boot-runtime.py"
 target = "ios27"
 build = "24A446"
-data_gib = 215
+data_gib = 88
 skip_setup = true
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 wallpapers = ["ipados27", "ipados27-floating"]
@@ -283,7 +283,7 @@ ramdisk_max_bytes = 199229440
 "skip_setup" = false
 # The persistent Data store sits below the 1 GiB log reserve at the end of userdata and must clear the root image
 # (16.4 GiB with OS, SystemOS, App and their .vroot tables). 215 GiB overlapped it by 36 MiB; 210 GiB leaves 5 GiB.
-"data_gib" = 210
+"data_gib" = 85
 # The owner apfs_boot_util for the read-only root container (launchd mount-phase-1/2), with apfs-boot-shim=1.
 "boot_shims" = true
 # The audio server plug-in as a macOS driver bundle in /Library/Audio/Plug-Ins/HAL (Library/ files of the addon).
