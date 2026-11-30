@@ -37,7 +37,13 @@ def patch_uefi(files, root):
          '  // The dynamic map must validate before any tail RAM can be published.\n')
     edit(files, path, '  if ((DdrSize != 8 && DdrSize != 12 && DdrSize != 16) ||',
          '  DEBUG ((DEBUG_INFO, "sheng RAM: ABL ddr_size=%u\\n", DdrSize));\n'
-         '  if ((DdrSize != 8 && DdrSize != 12 && DdrSize != 16) ||')
+         '  if ((DdrSize != 8 && DdrSize != 12 && DdrSize != 16 && DdrSize != 24) ||')
+    edit(files, path,
+         '          (Base >= 0x880000000ULL && End <= 0xc00000000ULL))) { return; }',
+         '          (Base >= 0x880000000ULL && End <= 0x1000000000ULL))) { return; }')
+    edit(files, path,
+         '          (Inputs[I].Base >= 0x880000000ULL && Inputs[I].End <= 0xc00000000ULL))) { return; }',
+         '          (Inputs[I].Base >= 0x880000000ULL && Inputs[I].End <= 0x1000000000ULL))) { return; }')
     edit(files, path, '  BOOLEAN HasHighBank = FALSE;\n', '  // Reject overlapping or out-of-envelope ABL banks.\n')
     edit(files, path,
          '    if (Base <= 0x8c0000000ULL && End >= 0xa00000000ULL) { HasHighBank = TRUE; }',
@@ -65,18 +71,18 @@ def patch_uefi(files, root):
   }
   if (!CoversHighBank) { return; }
   FreeCount = Merged;
-  if (DdrSize == 12 && FdtGetProp (Fdt, Res, "ranges", &Length) != NULL && Length != 0) { return; }
+  if ((DdrSize == 12 || DdrSize == 24) && FdtGetProp (Fdt, Res, "ranges", &Length) != NULL && Length != 0) { return; }
   INT32 Node;
   for (Node = FdtFirstSubnode (Fdt, Res); Node >= 0; Node = FdtNextSubnode (Fdt, Node)) {
     if (!ShengEnabled (Fdt, Node)) { continue; }
     UINTN Previous = ReservedCount;
     if (!ShengRanges (Fdt, Node, Reserved, &ReservedCount)) { return; }
-    if (DdrSize == 12 && ReservedCount == Previous && FdtGetProp (Fdt, Node, "size", &Length) != NULL) {
+    if ((DdrSize == 12 || DdrSize == 24) && ReservedCount == Previous && FdtGetProp (Fdt, Node, "size", &Length) != NULL && FdtGetProp (Fdt, Node, "no-map", &Length) != NULL) {
       DEBUG ((DEBUG_WARN, "sheng RAM: unresolved dynamic reservation\\n"));
       return;
     }
   }
-  if (DdrSize == 12 && Node != -FDT_ERR_NOTFOUND) { return; }''')
+  if ((DdrSize == 12 || DdrSize == 24) && Node != -FDT_ERR_NOTFOUND) { return; }''')
     edit(files, path, '''  if (Total < 40 || Total > SIZE_4MB || Offset < 40 || (Offset & 7)) { return; }
   while (Offset <= Total && Total - Offset >= 16) {''', '''  UINT32 Structure = Fdt32ToCpu (ReadUnaligned32 ((CONST UINT8 *)Fdt + 8));
   if (Total < 40 || Total > SIZE_4MB || Offset < 40 || (Offset & 7) ||
@@ -92,7 +98,7 @@ def patch_uefi(files, root):
          '(UINT32)I, Inputs[I].Base, Inputs[I].End));\n    Inputs[I].Base &= ~SHENG_PAGE_MASK;')
     edit(files, path, '''  for (UINTN I = 0; I < FreeCount; I++) {
     UINT64 Base = (Free[I].Base + 0xfff) & ~0xfffULL;
-    UINT64 End = MIN (Free[I].End, 0xa00000000ULL) & ~0xfffULL;''', '''  UINT64 FragmentLimit = DdrSize == 12 ? 0xb00000000ULL : 0xa00000000ULL;
+    UINT64 End = MIN (Free[I].End, 0xa00000000ULL) & ~0xfffULL;''', '''  UINT64 FragmentLimit = (DdrSize == 12 || DdrSize == 24) ? 0xb00000000ULL : 0xa00000000ULL;
   UINTN FirstFragment = Count;
   for (UINTN I = 0; I < FreeCount; I++) {
     UINT64 Base = (Free[I].Base + 0xfff) & ~0xfffULL;
