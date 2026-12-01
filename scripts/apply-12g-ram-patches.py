@@ -6,6 +6,8 @@ from pathlib import Path
 from textwrap import indent
 
 MEMORY_MAP = Path('Platforms/Xiaomi/shengPkg/Library/MemoryMapLib')
+SILICIUM_DSC = Path('Silicon/Silicium/SiliciumPkg/SiliciumPkg.dsc.inc')
+BOOT_MEM_DXE = Path('Platforms/Xiaomi/shengPkg/Drivers/ShengBootMemoryDxe/ShengBootMemoryDxe.c')
 DARWIN_BOOT = Path('drivers/DarwinBoot/DarwinBootPkg/Driver')
 XNU_PATCH = Path('patches/xnu-12377/native-4k-bootstrap-capacity.patch')
 NATIVE_UFS = Path('drivers/ShengUfs/NativeUfs.cpp')
@@ -21,6 +23,21 @@ def edit(files, path, before, after):
 
 
 def patch_uefi(files, root):
+    dsc = root / SILICIUM_DSC
+    if dsc.is_file():
+        edit(
+            files,
+            dsc,
+            '[BuildOptions.common.EDKII.MM_CORE_STANDALONE,BuildOptions.common.EDKII.MM_STANDALONE]\n'
+            '  *_CLANGPDB_AARCH64_CC_FLAGS = -mstrict-align',
+            '[BuildOptions.common.EDKII.SEC,BuildOptions.common.EDKII.MM_CORE_STANDALONE,BuildOptions.common.EDKII.MM_STANDALONE]\n'
+            '  *_CLANGPDB_AARCH64_CC_FLAGS = -mstrict-align',
+        )
+
+    boot_mem = root / BOOT_MEM_DXE
+    if boot_mem.is_file():
+        edit(files, boot_mem, '#define MAX_RANGES        64', '#define MAX_RANGES        128')
+
     path = root / MEMORY_MAP / 'MemoryMapLib.c'
     text = path.read_text()
     for bank in (
@@ -32,6 +49,47 @@ def patch_uefi(files, root):
          '  BaseMemoryLib\n  DebugLib\n  FdtLib')
     edit(files, path, '#include <Library/FdtLib.h>',
          '#include <Library/DebugLib.h>\n#include <Library/FdtLib.h>')
+    edit(
+        files,
+        path,
+        'STATIC BOOLEAN\nShengEnabled (CONST VOID *Fdt, INT32 Node)',
+        'STATIC UINT64\n'
+        'ShengBe64 (CONST VOID *Ptr)\n'
+        '{\n'
+        '  volatile CONST UINT8 *B = (volatile CONST UINT8 *)Ptr;\n'
+        '  return ((UINT64)B[0] << 56) | ((UINT64)B[1] << 48) | ((UINT64)B[2] << 40) | ((UINT64)B[3] << 32) |\n'
+        '         ((UINT64)B[4] << 24) | ((UINT64)B[5] << 16) | ((UINT64)B[6] << 8)  | (UINT64)B[7];\n'
+        '}\n\n'
+        'STATIC BOOLEAN\nShengEnabled (CONST VOID *Fdt, INT32 Node)',
+    )
+    edit(
+        files,
+        path,
+        '    UINT64 Base = Fdt64ToCpu (ReadUnaligned64 (Reg + At));\n'
+        '    UINT64 Size = Fdt64ToCpu (ReadUnaligned64 (Reg + At + 8));',
+        '    UINT64 Base = ShengBe64 (Reg + At);\n'
+        '    UINT64 Size = ShengBe64 (Reg + At + 8);',
+    )
+    edit(
+        files,
+        path,
+        '  Range->Base = StartLength == 4 ? Fdt32ToCpu (ReadUnaligned32 (Start)) :\n'
+        '    Fdt64ToCpu (ReadUnaligned64 (Start));\n'
+        '  Range->End = EndLength == 4 ? Fdt32ToCpu (ReadUnaligned32 (End)) :\n'
+        '    Fdt64ToCpu (ReadUnaligned64 (End));',
+        '  Range->Base = StartLength == 4 ? Fdt32ToCpu (ReadUnaligned32 (Start)) :\n'
+        '    ShengBe64 (Start);\n'
+        '  Range->End = EndLength == 4 ? Fdt32ToCpu (ReadUnaligned32 (End)) :\n'
+        '    ShengBe64 (End);',
+    )
+    edit(
+        files,
+        path,
+        '    UINT64 Base = Fdt64ToCpu (ReadUnaligned64 ((CONST UINT8 *)Fdt + Offset));\n'
+        '    UINT64 Size = Fdt64ToCpu (ReadUnaligned64 ((CONST UINT8 *)Fdt + Offset + 8));',
+        '    UINT64 Base = ShengBe64 ((CONST UINT8 *)Fdt + Offset);\n'
+        '    UINT64 Size = ShengBe64 ((CONST UINT8 *)Fdt + Offset + 8);',
+    )
     edit(files, path,
          '  // These corrections are qualified against 8/12/16 GiB sheng layouts (with Conv RAM capped at 0xa00000000).\n',
          '  // The dynamic map must validate before any tail RAM can be published.\n')
@@ -77,8 +135,8 @@ def patch_uefi(files, root):
     if (!ShengEnabled (Fdt, Node)) { continue; }
     UINTN Previous = ReservedCount;
     if (!ShengRanges (Fdt, Node, Reserved, &ReservedCount)) { return; }
-    if ((DdrSize == 12 || DdrSize == 24) && ReservedCount == Previous && FdtGetProp (Fdt, Node, "size", &Length) != NULL && FdtGetProp (Fdt, Node, "no-map", &Length) != NULL) {
-      DEBUG ((DEBUG_WARN, "sheng RAM: unresolved dynamic reservation\\n"));
+    if (DdrSize == 12 && ReservedCount == Previous && FdtGetProp (Fdt, Node, "size", &Length) != NULL && FdtGetProp (Fdt, Node, "no-map", &Length) != NULL) {
+      DEBUG ((DEBUG_WARN, "sheng RAM: unresolved dynamic reservation\n"));
       return;
     }
   }
