@@ -75,6 +75,7 @@ jobs:
         run: |
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
           ./unixnu fetch --os macos-27
+          python3 ../device/scripts/apply-dxe-stage-diagnostics.py --uefi ../uefi-sheng --board ../device/board.toml --feeds out/feeds
           ./unixnu build firmware --os macos-27 --uefi ../uefi-sheng || {
             echo "=== basetools.log ==="
             tail -n 80 out/sheng/macos-27.3-26C5035r/sheng_macos/logs/basetools.log || true
@@ -88,7 +89,7 @@ jobs:
           sha256sum SILICIUM_UEFI.fd | tee SILICIUM_UEFI.fd.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: uefi-sec-stage-fd
+          name: uefi-dxe-stage-fd
           path: |
             uefi-sheng/Build/shengPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd
             uefi-sheng/Build/shengPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd.sha256
