@@ -7,6 +7,8 @@ on:
     paths:
       - '.github/workflows/build-uefi-sec-stage.yml'
       - 'scripts/apply-sec-stage-diagnostics.py'
+      - 'scripts/apply-12g-ram-patches.py'
+      - 'scripts/apply-dxe-stage-diagnostics.py'
   workflow_dispatch: {}
 
 permissions:
@@ -89,7 +91,7 @@ jobs:
           sha256sum SILICIUM_UEFI.fd | tee SILICIUM_UEFI.fd.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: uefi-dxe-stage-fd
+          name: uefi-dxe-logfix-fd
           path: |
             uefi-sheng/Build/shengPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd
             uefi-sheng/Build/shengPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd.sha256
