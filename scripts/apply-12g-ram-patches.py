@@ -167,10 +167,10 @@ def patch_uefi(files, root):
     DEBUG ((DEBUG_INFO, "sheng RAM: free fragment 0x%lx + 0x%lx\n",
       mPrepared[I].Address, mPrepared[I].Length));
   }''')
-    edit(files, path, '  // Pass Data', r'''  if (mPreparedCount == 0) {
-    DEBUG ((DEBUG_WARN, "sheng RAM: static map selected, no ABL-derived fragments\n"));
-  }
-  // Pass Data''')
+    # GetMemoryMap is used by the framebuffer SerialPortLib via
+    # LocateMemoryRegionByName. It must not call DEBUG (which re-enters
+    # GetMemoryMap), including in separately linked DXE library instances.
+    # Preserve the original, silent static-map fallback.
 
 
 def patch_payload(files, root):
