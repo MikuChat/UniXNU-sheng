@@ -39,20 +39,31 @@ jobs:
       - name: Cache UEFI feeds and firmware inputs
         uses: actions/cache@v4
         with:
-          key: sheng-uefi-linux-v1-${{ runner.os }}
-          restore-keys: sheng-uefi-linux-v1-
+          key: sheng-uefi-linux-v2-${{ runner.os }}
+          restore-keys: sheng-uefi-linux-v2-
           path: |
             UniXNU/out/feeds
-            device/.cache/firmware
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/firmware
       - name: Apply sheng RAM firmware and loader patches
         run: |
           python3 device/scripts/apply-12g-ram-patches.py --uefi uefi-sheng
           python3 device/scripts/apply-12g-ram-patches.py --unixnu UniXNU
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('device/scripts/import-sheng-uefi.py')
+          t = p.read_text()
+          t = t.replace('UEFIExtract_NE_A76_universal_mac.zip', 'UEFIExtract_NE_A76_x64_linux.zip')
+          t = t.replace('f3c5ca9402df3c14b28242dcd04b527791a12c1c0bf3c1cbbb3d1a0445168ec5',
+                        '1bee0a3556d47288a0cfbfb8f08ca791a35826686cf8fb998b5f2cefdc860619')
+          t = t.replace("archive.open('UEFIExtract')", "archive.open('uefiextract')")
+          p.write_text(t)
+          print('Patched import-sheng-uefi.py for Linux x64 UEFIExtract')
+          PY
       - name: Install Linux UEFI build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential uuid-dev device-tree-compiler \
+            build-essential uuid-dev device-tree-compiler acpica-tools \
             clang-18 lld-18 llvm-18
           echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
           echo "CLANG_BIN=/usr/lib/llvm-18/bin/" >> "$GITHUB_ENV"
