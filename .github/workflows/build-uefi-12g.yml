@@ -1,6 +1,10 @@
 name: Build UEFI for 12G sheng
 
 on:
+  push:
+    paths:
+      - '.github/workflows/build-uefi-12g.yml'
+      - 'scripts/apply-12g-ram-patches.py'
   workflow_dispatch: {}
 
 permissions:
@@ -8,10 +12,9 @@ permissions:
 
 jobs:
   uefi:
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      HOMEBREW_NO_AUTO_UPDATE: 1
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - name: Check out device sources
@@ -33,14 +36,11 @@ jobs:
           ref: addfb9e4ca0ae96720cf3ebbe5a0247a77849e48
           path: uefi-sheng
           submodules: false
-      - uses: actions/setup-python@v5
+      - name: Cache UEFI feeds and firmware inputs
+        uses: actions/cache@v4
         with:
-          python-version: '3.14'
-      - name: Restore build cache
-        uses: actions/cache/restore@v4
-        with:
-          key: sheng-macos27-build-v1-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: sheng-macos27-build-v1-${{ runner.os }}-
+          key: sheng-uefi-linux-v1-${{ runner.os }}
+          restore-keys: sheng-uefi-linux-v1-
           path: |
             UniXNU/out/feeds
             device/.cache/firmware
@@ -48,27 +48,30 @@ jobs:
         run: |
           python3 device/scripts/apply-12g-ram-patches.py --uefi uefi-sheng
           python3 device/scripts/apply-12g-ram-patches.py --unixnu UniXNU
-      - name: Install minimal UEFI build tools
+      - name: Install Linux UEFI build tools
         run: |
-          brew install dtc llvm@22 lld@22
-          python3 - <<'PYTHON'
-          from pathlib import Path
-          toolchain = Path('uefi-toolchain').resolve()
-          toolchain.mkdir()
-          for name in ('clang', 'llvm-lib', 'llvm-rc', 'lld-link'):
-              package = 'lld@22' if name == 'lld-link' else 'llvm@22'
-              (toolchain / name).symlink_to(Path('/opt/homebrew/opt') / package / 'bin' / name)
-          with Path(__import__('os').environ['GITHUB_ENV']).open('a') as output:
-              output.write('CLANG_BIN=' + str(toolchain) + '/\n')
-          PYTHON
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential uuid-dev device-tree-compiler \
+            clang-18 lld-18 llvm-18
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+          echo "CLANG_BIN=/usr/lib/llvm-18/bin/" >> "$GITHUB_ENV"
       - name: Build UEFI firmware (SILICIUM_UEFI.fd)
         working-directory: UniXNU
         run: |
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
           ./unixnu fetch --os macos-27
-          ./unixnu build firmware --os macos-27 --uefi ../uefi-sheng
+          ./unixnu build firmware --os macos-27 --uefi ../uefi-sheng || {
+            echo "=== basetools.log ==="
+            tail -n 80 out/sheng/macos-27.3-26C5035r/sheng_macos/logs/basetools.log || true
+            echo "=== firmware-preflight.log ==="
+            tail -n 80 out/sheng/macos-27.3-26C5035r/sheng_macos/logs/firmware-preflight.log || true
+            echo "=== firmware.log ==="
+            tail -n 120 out/sheng/macos-27.3-26C5035r/sheng_macos/logs/firmware.log || true
+            exit 1
+          }
           cd ../uefi-sheng/Build/shengPkg/DEBUG_CLANGPDB/FV
-          shasum -a 256 SILICIUM_UEFI.fd | tee SILICIUM_UEFI.fd.sha256
+          sha256sum SILICIUM_UEFI.fd | tee SILICIUM_UEFI.fd.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: uefi-12g-fd
