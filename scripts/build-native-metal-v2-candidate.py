@@ -38,8 +38,8 @@ run('cargo','+1.98.0','-Z','build-std=std,panic_unwind','build','--release',
     '-p','native-metal-v2-ffi','--target',triple,cwd=native,env=rust_env)
 ffi=native/'target'/triple/'release/libnative_metal_v2_ffi.a'
 # Fail early if Cargo produced the wrong architecture, before building Mesa.
-run('xcrun','lipo','-verify_arch','arm64e',ffi)
-print('Rust FFI archive architecture:',capture('xcrun','lipo','-info',ffi),flush=True)
+run('xcrun','lipo',ffi,'-verify_arch','arm64e')
+print('Rust FFI archive architecture:',capture('xcrun','lipo',ffi,'-info'),flush=True)
 shutil.copy2(ffi,out/ffi.name)
 # Reuse the official core's Mesa source pin, patch verification and Darwin build,
 # but do not link Turnip's dynamic library or the old translator.
