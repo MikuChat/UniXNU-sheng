@@ -2,7 +2,7 @@ name: sheng macOS lab
 
 on:
   push:
-    branches: [experiments/all-features-20261202]
+    branches: [experiments/native-metal-image-20261202]
   workflow_dispatch:
     inputs:
       core_ref:
@@ -24,6 +24,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: macos-lab-${{ github.ref }}-${{ github.event_name }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}
@@ -36,7 +37,7 @@ jobs:
     with:
       cache_key: ${{ inputs.kernel_cache_key }}
   images:
-    if: ${{ !inputs.export_build_inputs && (github.event_name != 'push' || github.ref == 'refs/heads/experiments/all-features-20261202') }}
+    if: ${{ !inputs.export_build_inputs && (github.event_name != 'push' || github.ref == 'refs/heads/experiments/native-metal-image-20261202') }}
     runs-on: macos-26
     timeout-minutes: 360
     env:
@@ -86,23 +87,41 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
-      - name: Refresh pinned translator checkout
+      - name: Require original Data seed and isolate stale GPU cache
         run: |
           python3 - <<'PYTHON'
-          import hashlib, json, shutil, subprocess
+          import hashlib, shutil
           from pathlib import Path
-          core = Path('UniXNU')
-          pin = json.loads((core / 'scripts/data/gpu-metal-vulkan-inputs.json').read_text())['translator']['commit']
-          source = core / 'out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/gpu-reference/metal2vulkan'
-          signature = hashlib.sha256((pin + '\n').encode() + (core / 'scripts/build-adreno-metal-bridge.py').read_bytes() + b''.join(path.read_bytes() for path in sorted((core / 'drivers/AdrenoMetal/bridge/patches').glob('*.patch')))).hexdigest()
-          stamp = source.with_name('unixnu-translator-patch.sha256')
-          if source.exists():
-              actual = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
-              if actual != pin or not stamp.exists() or stamp.read_text().strip() != signature:
-                  shutil.rmtree(source)
-          stamp.parent.mkdir(parents=True, exist_ok=True)
-          stamp.write_text(signature + '\n')
+          target = Path('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos')
+          seed = target / 'runtime/data.dbr'
+          expected = 'a7b8ee1d82124040dd353e115b98ff1b15f246f786b73e3443c265f03e9d5325'
+          if not seed.is_file() or hashlib.sha256(seed.read_bytes()).hexdigest() != expected:
+              raise SystemExit('Original installed Data seed unavailable or hash mismatch. Refuse to generate a replacement.')
+          print('PASS: preserved installation Data seed', expected)
+          for item in ('.cache/mesa-work', '.cache/gpu-reference', 'build/mesa-tu-macos27', 'build/adreno-metal-bridge', 'build/m2v-target'):
+              path = target / 'tree' / item
+              if path.is_symlink():
+                  path.unlink()
+              elif path.is_dir():
+                  shutil.rmtree(path)
           PYTHON
+      - name: Download qualified NativeMetal bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: native-metal-v2-candidate
+          path: native-input
+          repository: MikuChat/UniXNU-sheng
+          run-id: '46813359416'
+          github-token: ${{ github.token }}
+      - name: Verify NativeMetal candidate
+        run: |
+          bundle="native-input/NativeAdrenoMetalV2.bundle"
+          executable="$bundle/Contents/MacOS/NativeAdrenoMetalV2"
+          test -f "$executable"
+          chmod 755 "$executable"
+          codesign --verify --strict "$bundle"
+          xcrun lipo "$executable" -verify_arch arm64e
+          shasum -a 256 "$executable"
       - name: Install build tools
         run: |
           brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw
@@ -191,6 +210,8 @@ jobs:
       - name: Build images
         id: build-images
         working-directory: device
+        env:
+          UNIXNU_NATIVE_METAL_BUNDLE: ${{ github.workspace }}/native-input/NativeAdrenoMetalV2.bundle
         run: scripts/package.sh --os macos-27 --uefi ../uefi-sheng
       - name: Publish shader inventory
         if: always()
@@ -226,6 +247,8 @@ jobs:
           MTOOLS_SKIP_CHECK=1 mcopy -i artifacts/payload.img '::/EFI/UniXNU/Payloads/kernel.macho.adt' artifacts/kernel.macho.adt
           (cd artifacts && shasum -a 256 SILICIUM_UEFI.fd kernel.macho.adt kernel.macho payload.img boot.img > SHA256SUMS)
           cp "$target/runtime/data.dbr" artifacts/
+          cp "$target/runtime/native-metal-v2.json" artifacts/
+          cp "$target/runtime/inputs.json" artifacts/runtime-inputs.json
           cp "$target/tree/build/prime-list.txt" "$target/tree/build/prime-list.json" artifacts/
           if [ "$BUILD_ROOT_STORAGE" = true ]; then
             cp "$target/userdata/userdata-root.json" artifacts/
@@ -233,7 +256,7 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos-27-all-features
+          name: sheng-macos-27-native-metal-v2
           path: artifacts/
           compression-level: 0
           retention-days: 1
@@ -304,7 +327,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos-27-cn-all-features
+          name: sheng-macos-27-cn-native-metal-v2
           path: artifacts-cn/
           compression-level: 0
           retention-days: 1

@@ -30,6 +30,38 @@ s=s.replace(anchor,block+anchor)
 old="or absent_report is not None):"
 assert s.count(old)==1
 s=s.replace(old,"or absent_report is not None or request.get('focus_pen')):")
+# A native image packages the already qualified arm64e bundle under its own
+# discovery name. The old GPU bundle is not overwritten on persistent Data.
+old = """                    plugin = build_plugin(request['target'])
+                    extra = []
+                    if prime_list is not None:
+                        extra += ['--prime-list', prime_list]
+                    for profile in request.get('wallpapers', []):
+                        destination = work / profile
+                        script('make-wallpaper-overlay.py', mount, destination, profile)
+                        extra += ['--wallpaper-floating' if profile.endswith('-floating') else '--wallpaper', destination]
+                    candidate = work / 'gpuaddon.bin'
+                    # macOS: the plugin goes to /Library/GPUBundles (GPUBundles/ files; the kernel writes and protects them).
+                    if request['target'] == 'macos27':
+                        extra += ['--prefix', 'GPUBundles']
+                    script('make-gpu-addon.py', '--publish', '--no-daemon', *extra, candidate,
+                           env=dict(os.environ, ADRENO_PLUGIN_DIR=str(plugin)))
+"""
+assert s.count(old) == 1
+new = """                    candidate = work / 'gpuaddon.bin'
+                    if request.get('native_metal_v2'):
+                        if request['target'] != 'macos27' or request.get('wallpapers'):
+                            raise SystemExit('NativeMetal V2 requires the macOS profile')
+                        native = Path(os.environ['UNIXNU_NATIVE_METAL_BUNDLE']).resolve()
+                        run(sys.executable, Path(request['device']) / 'scripts/package-native-metal-v2-addon.py',
+                            '--core-tree', ROOT, '--bundle', native, '--output', candidate,
+                            '--record', out / 'native-metal-v2.json')
+                    else:
+""" + '\n'.join('    ' + line for line in old.splitlines() if line.strip() != "candidate = work / 'gpuaddon.bin'") + '\n'
+s = s.replace(old, new)
+old = "or absent_report is not None or request.get('focus_pen')):"
+assert s.count(old) == 1
+s = s.replace(old, "or absent_report is not None or request.get('focus_pen') or request.get('native_metal_v2')):")
 ast.parse(s)
 path.write_text(s)
-print("Focus Pen runtime and trust enumeration integrated")
+print("Focus Pen and NativeMetal runtime addon integration applied")
