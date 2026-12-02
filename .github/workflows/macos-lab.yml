@@ -8,7 +8,7 @@ on:
       core_ref:
         description: UniXNU core branch or commit
         type: string
-        default: 47657585ad2b357de7d544e7bd94057d0cef6c13
+        default: 137740473de6ce9026484f69eb3c5d1703cf77ee
       root_storage:
         description: Build the userdata root image
         type: boolean
@@ -57,7 +57,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: ${{ inputs.core_ref || '47657585ad2b357de7d544e7bd94057d0cef6c13' }}
+          ref: ${{ inputs.core_ref || '137740473de6ce9026484f69eb3c5d1703cf77ee' }}
           path: UniXNU
           submodules: recursive
       - name: Check out firmware sources
@@ -149,6 +149,8 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
       - name: Apply sheng RAM build patches
         run: python3 device/scripts/apply-12g-ram-patches.py --uefi uefi-sheng --unixnu UniXNU --device device
+      - name: Preserve validated sheng SEC boot diagnostics
+        run: python3 device/scripts/apply-sec-stage-diagnostics.py --uefi uefi-sheng
       - name: Pin Ath12kWifi FreeBSD checkout
         run: |
           python3 - <<'PYTHON'
@@ -178,6 +180,7 @@ jobs:
         run: |
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
           ./unixnu fetch --os macos-27
+          python3 ../device/scripts/apply-dxe-stage-diagnostics.py --uefi ../uefi-sheng --board ../device/board.toml --feeds out/feeds
           if [ "$BUILD_ROOT_STORAGE" = true ]; then
             python3 ../device/scripts/prepare-macos-install.py
           else
