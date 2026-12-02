@@ -1,0 +1,54 @@
+name: NativeMetal arm64e candidate
+on:
+  push:
+    branches: [experiments/all-features-20261202]
+    paths: ['.github/workflows/native-metal-v2-candidate.yml', 'scripts/build-native-metal-v2-candidate.py']
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 137740473de6ce9026484f69eb3c5d1703cf77ee
+          path: UniXNU
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: 87877edc491c869bff5288178ee4d6609bce562b
+          path: NativeMetal
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install build tools
+        run: |
+          brew install llvm lld cmake ninja glslang shaderc spirv-tools bison pkgconf rustup
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo /opt/homebrew/opt/llvm/bin >> "$GITHUB_PATH"
+          echo /opt/homebrew/opt/bison/bin >> "$GITHUB_PATH"
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          rustup target add --toolchain 1.98.0 aarch64-apple-darwin
+      - name: Build original NativeMetal source as standalone arm64e bundle
+        run: python3 device/scripts/build-native-metal-v2-candidate.py --core UniXNU --native NativeMetal --out native-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-metal-v2-candidate
+          path: |
+            native-out/*.a
+            native-out/NativeAdrenoMetalV2.bundle
+            native-out/NativeAdrenoMetalV2.map
+            native-out/linked-dylibs.txt
+          if-no-files-found: warn
+          retention-days: 3

@@ -10,12 +10,16 @@
 // (the fields that hardly change, every tenth time). Charging itself is the DSP firmware's; writes synchronize keyboard attachment and the input current
 // limit on a computer's USB port (ShengBattmgr.c; boot argument usb-sdp-ma, 0 leaves the firmware's limit).
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMessage.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOInterruptEventSource.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+#include <IOKit/pwr_mgt/RootDomain.h>
+#endif
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
@@ -27,6 +31,7 @@ extern "C" {
 #include "ShengAdsp.h"
 #include "ShengBattmgr.h"
 #include "ShengChargeAuth.h"
+#include "ShengPenPower.h"
 }
 
 extern "C" void qcom_dwc3_vbus(int) __attribute__((weak_import));
@@ -88,6 +93,10 @@ class ShengBattery : public IOPMPowerSource {
     uint32_t refreshes = 0;
     ShengBattmgr bm;
     ShengChargeAuth auth;
+    ShengPenPower penPower;
+    IOTimerEventSource *penTimer = nullptr;
+    bool penEnabled = false;
+    bool penDockKnown = false,penDocked = false;
     bool chargeAuthEnabled = true;
     bool cableKnown = false, usbDisconnected = false;
     uint32_t cableGeneration = 0;
@@ -100,6 +109,24 @@ class ShengBattery : public IOPMPowerSource {
     // charger rows before it show what the port was doing without the reset.
     uint32_t ucsiDelayMs = 0;
     bool ucsiPending = false;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+    IONotifier *sleepNotifier = nullptr;
+    volatile uint32_t wakePending = 0;
+
+    static IOReturn sleepWake(void *target, void *, natural_t message, IOService *, void *, vm_size_t) {
+        ShengBattery *self = static_cast<ShengBattery *>(target);
+        if (!self || !self->inbox) return kIOReturnSuccess;
+        if (message == kIOMessageSystemHasPoweredOn) {
+            __atomic_store_n(&self->wakePending, 1u, __ATOMIC_RELEASE);
+            self->inbox->interruptOccurred(nullptr, nullptr, 0);
+        }
+        return kIOReturnSuccess;
+    }
+    void ensureSleepInterest() {
+        if (!sleepNotifier && IOService::getPMRootDomain())
+            sleepNotifier = registerSleepWakeInterest(&ShengBattery::sleepWake, this, nullptr);
+    }
+#endif
 
     bool observeCable() {
         uint32_t generation = 0, status = 0;
@@ -155,7 +182,7 @@ class ShengBattery : public IOPMPowerSource {
 
     void pump() {
         if (!wasUp) return;
-        if (auth.pending || bm.in_flight || bm.limit_in_flight || bm.keyboard_in_flight >= 0) return;
+        if (auth.pending || bm.in_flight || bm.limit_in_flight || bm.keyboard_in_flight >= 0 || penPower.in_flight) return;
         uint8_t out[SHENG_CHARGE_REQUEST_BYTES];
         uint32_t n = sheng_battmgr_next(&bm, out);
         if (!n) {
@@ -168,10 +195,49 @@ class ShengBattery : public IOPMPowerSource {
         if (!n) {
             const uint32_t delay = sheng_charge_auth_wait_ms(&auth, chargeNowMs());
             if (delay) authTimer->setTimeoutMS(delay);
-            return;
+            if (penEnabled) n = pen_power_next(&penPower, out);
         }
+        if (!n) return;
         if (sheng_adsp_send(channel, out, n)) native_battery_stats[15] = native_battery_stats[15] + 1;  // the timer skips the field
-        request->setTimeoutMS(kRequestMs);
+        request->setTimeoutMS(penPower.in_flight ? 500 : kRequestMs);
+    }
+    void publishPen() {
+        static const char *keys[PenPowerFields] = {"PenMacLow", "PenMacHigh", "TxIout", "TxVout", "Soc",
+            "Hall3", "Hall4", "TxState", "PlaceError"};
+        OSDictionary *snapshot = OSDictionary::withCapacity(15);
+        if (!snapshot) return;
+        const auto put = [&](const char *key, uint64_t value) {
+            OSNumber *n = OSNumber::withNumber(value, 64);
+            if (n) {snapshot->setObject(key, n); n->release();}
+        };
+        put("Version", 1); put("Sequence", penPower.sequence); put("SampleTimeMs", penPower.sampled_ms);
+        put("ValidMask", penPower.valid); put("Errors", penPower.errors);
+        put("LastResult", (uint32_t)penPower.last_result);
+        for (unsigned i = 0; i < PenPowerFields; ++i) put(keys[i], penPower.value[i]);
+        setProperty("ShengPenState", snapshot); snapshot->release();
+        const unsigned hallMask=(1u<<PenHall3)|(1u<<PenHall4);
+        if((penPower.valid&hallMask)==hallMask && penPower.value[PenHall3]<=1 && penPower.value[PenHall4]<=1) {
+            const bool docked=penPower.value[PenHall3]==0 || penPower.value[PenHall4]==0;
+            const bool changed=penDockKnown && docked!=penDocked;
+            penDockKnown=true;penDocked=docked;
+            // Wake the owning UI on physical edges only, not on every battery
+            // snapshot or BLE pressure report. Consumers still read/validate it.
+            if(changed)messageClients(kIOMessageServicePropertyChange);
+        }
+    }
+    static void penTick(OSObject *owner, IOTimerEventSource *sender) {
+        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        if (!self || !self->penEnabled) return;
+        const uint64_t now = chargeNowMs();
+        if (self->wasUp) {
+            // Abort a stalled pen-only cycle without touching battery/auth requests.
+            if (self->penPower.active && now - self->penPower.started_ms > 5000) {
+                if (self->penPower.in_flight) self->request->cancelTimeout();
+                pen_power_invalidate(&self->penPower); self->publishPen();
+            }
+            pen_power_begin(&self->penPower, now); self->pump();
+        }
+        sender->setTimeoutMS(1000);
     }
     void number(const char *key, int64_t value) {
         const OSSymbol *symbol = OSSymbol::withCString(key);
@@ -306,10 +372,14 @@ class ShengBattery : public IOPMPowerSource {
                 self->cableKnown = self->usbDisconnected = false;
                 self->bm.sdp_limit_ua = self->sdpLimit;
                 self->wasUp = false;
+                pen_power_invalidate(&self->penPower); if (self->penEnabled) self->publishPen();
             }
             const bool before = self->wasUp;
             self->wasUp = up;
             if (up && !before) {
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+                self->ensureSleepInterest();
+#endif
                 const int attached = __atomic_load_n(&gKeyboardAttached, __ATOMIC_ACQUIRE);
                 if (attached >= 0) sheng_battmgr_keyboard(&self->bm, attached);
                 native_battery_stats[0] = self->published ? 4 : 3;
@@ -320,14 +390,28 @@ class ShengBattery : public IOPMPowerSource {
                 sheng_battmgr_refresh(&self->bm, 1);
                 self->pump();
                 self->refresh->setTimeoutMS(kRefreshMs);
+                if (self->penEnabled) self->penTimer->setTimeoutMS(1000);
             }
             if (!up && before) {
                 self->request->cancelTimeout(); self->authTimer->cancelTimeout();
                 sheng_battmgr_init(&self->bm); self->bm.sdp_limit_ua = self->sdpLimit;
                 sheng_charge_auth_init(&self->auth, self->chargeAuthEnabled ? &kChargeCrypto : nullptr);
                 self->cableKnown = self->usbDisconnected = false;
+                pen_power_invalidate(&self->penPower); if (self->penEnabled) self->publishPen();
             }
         }
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        if (__atomic_exchange_n(&self->wakePending, 0u, __ATOMIC_ACQ_REL)) {
+            if (self->wasUp) {
+                if (self->auth.state == ChargeDone || self->auth.state == ChargeFailed)
+                    self->auth.due_ms = chargeNowMs();
+                sheng_battmgr_refresh(&self->bm, 1);
+                self->observeCable();
+                self->pump();
+                self->refresh->setTimeoutMS(kRefreshMs);
+            }
+        }
+#endif
         const int attached = __atomic_load_n(&gKeyboardAttached, __ATOMIC_ACQUIRE);
         if (self->wasUp && attached >= 0) {
             sheng_battmgr_keyboard(&self->bm, attached);
@@ -352,6 +436,12 @@ class ShengBattery : public IOPMPowerSource {
                 self->pump();
                 continue;
             }
+            const int penResult = pen_power_receive(&self->penPower, data, length, chargeNowMs());
+            if (penResult) {
+                self->request->cancelTimeout();
+                if (penResult == 2) self->publishPen();
+                self->pump(); continue;
+            }
             if (sheng_charge_auth_receive(&self->auth, data, length, chargeNowMs())) {
                 self->request->cancelTimeout();
                 if (self->auth.state == ChargeDiagnostics && !self->auth.diagnostic_cursor)
@@ -375,6 +465,10 @@ class ShengBattery : public IOPMPowerSource {
     static void requestAction(OSObject *owner, IOTimerEventSource *) {
         ShengBattery *self = OSDynamicCast(ShengBattery, owner);
         if (!self || !self->wasUp) return;
+        if (self->penPower.in_flight) {
+            if (pen_power_timeout(&self->penPower, chargeNowMs()) == 2) self->publishPen();
+            self->pump(); return;
+        }
         if (self->auth.pending) {
             sheng_charge_auth_timeout(&self->auth, chargeNowMs()); self->handle(BmAnswer); return;
         }
@@ -397,6 +491,9 @@ class ShengBattery : public IOPMPowerSource {
 public:
     bool startBattery() {
         sheng_battmgr_init(&bm);
+        pen_power_init(&penPower);
+        uint32_t pen = 0;
+        penEnabled = PE_parse_boot_argn("touch-pen", &pen, sizeof pen) && pen == 1;
         uint32_t authentication = 1;
         PE_parse_boot_argn("charge-auth", &authentication, sizeof authentication);
         chargeAuthEnabled = authentication != 0;
@@ -413,15 +510,20 @@ public:
         refresh = IOTimerEventSource::timerEventSource(this, &ShengBattery::refreshAction);
         ucsiTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::ucsiTick);
         authTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::authAction);
+        if (penEnabled) penTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::penTick);
         if (!loop || !ringLock || !inbox || !request || !refresh || !ucsiTimer || !authTimer || loop->addEventSource(inbox) != kIOReturnSuccess ||
             loop->addEventSource(request) != kIOReturnSuccess || loop->addEventSource(refresh) != kIOReturnSuccess ||
             loop->addEventSource(ucsiTimer) != kIOReturnSuccess || loop->addEventSource(authTimer) != kIOReturnSuccess)
             return false;
+        if (penEnabled && (!penTimer || loop->addEventSource(penTimer) != kIOReturnSuccess)) return false;
         native_battery_stats[0] = 1;
         const ShengAdspClient client = {&ShengBattery::dspState, &ShengBattery::dspReceive};
         channel = sheng_adsp_channel ? sheng_adsp_channel("PMIC_RTR_ADSP_APPS", 1024, 4, 0, &client, this) : nullptr;
         if (!channel) return false;
         native_battery_stats[0] = 2;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        ensureSleepInterest();
+#endif
         __atomic_store_n(&gKeyboardInbox, inbox, __ATOMIC_RELEASE);
         inbox->interruptOccurred(nullptr, nullptr, 0);  // replay a cover state received before this service started
         return true;

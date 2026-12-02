@@ -2,7 +2,7 @@ name: sheng macOS lab
 
 on:
   push:
-    branches: [main]
+    branches: [experiments/all-features-20261202]
   workflow_dispatch:
     inputs:
       core_ref:
@@ -12,7 +12,7 @@ on:
       root_storage:
         description: Build the userdata root image
         type: boolean
-        default: true
+        default: false
       export_build_inputs:
         description: Export cached XNU objects and the SDK for a local build
         type: boolean
@@ -36,7 +36,7 @@ jobs:
     with:
       cache_key: ${{ inputs.kernel_cache_key }}
   images:
-    if: ${{ !inputs.export_build_inputs && (github.event_name != 'push' || github.repository == 'lvmixj/UniXNU-sheng') }}
+    if: ${{ !inputs.export_build_inputs && (github.event_name != 'push' || github.ref == 'refs/heads/experiments/all-features-20261202') }}
     runs-on: macos-26
     timeout-minutes: 360
     env:
@@ -151,6 +151,8 @@ jobs:
         run: python3 device/scripts/apply-12g-ram-patches.py --uefi uefi-sheng --unixnu UniXNU --device device
       - name: Preserve validated sheng SEC boot diagnostics
         run: python3 device/scripts/apply-sec-stage-diagnostics.py --uefi uefi-sheng
+      - name: Integrate Focus Pen runtime and signed addon
+        run: python3 device/scripts/apply-feature-runtime.py --core UniXNU
       - name: Pin Ath12kWifi FreeBSD checkout
         run: |
           python3 - <<'PYTHON'
@@ -231,7 +233,7 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos-27
+          name: sheng-macos-27-all-features
           path: artifacts/
           compression-level: 0
           retention-days: 1
@@ -302,7 +304,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos-27-cn12g
+          name: sheng-macos-27-cn-all-features
           path: artifacts-cn/
           compression-level: 0
           retention-days: 1
