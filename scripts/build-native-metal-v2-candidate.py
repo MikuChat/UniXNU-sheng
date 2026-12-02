@@ -30,8 +30,16 @@ def capture(*cmd):
 assert capture('git','-C',native,'rev-parse','HEAD')=='87877edc491c869bff5288178ee4d6609bce562b'
 assert capture('git','-C',core,'rev-parse','HEAD')=='137740473de6ce9026484f69eb3c5d1703cf77ee'
 # Build the FFI archive first, so compiler setup failures still yield useful evidence.
-run('cargo','+1.98.0','build','--locked','--release','-p','native-metal-v2-ffi','--target','aarch64-apple-darwin',cwd=native)
-ffi=native/'target/aarch64-apple-darwin/release/libnative_metal_v2_ffi.a'
+# Follow the pinned UniXNU core's arm64e bridge build (no prebuilt Rust std
+# is distributed for this target). Do not retag ordinary arm64 objects.
+triple='arm64e-apple-darwin'
+rust_env=dict(os.environ, RUSTC_BOOTSTRAP='1', MACOSX_DEPLOYMENT_TARGET='27.0')
+run('cargo','+1.98.0','-Z','build-std=std,panic_unwind','build','--release',
+    '-p','native-metal-v2-ffi','--target',triple,cwd=native,env=rust_env)
+ffi=native/'target'/triple/'release/libnative_metal_v2_ffi.a'
+# Fail early if Cargo produced the wrong architecture, before building Mesa.
+run('xcrun','lipo','-verify_arch','arm64e',ffi)
+print('Rust FFI archive architecture:',capture('xcrun','lipo','-info',ffi),flush=True)
 shutil.copy2(ffi,out/ffi.name)
 # Reuse the official core's Mesa source pin, patch verification and Darwin build,
 # but do not link Turnip's dynamic library or the old translator.

@@ -1,7 +1,7 @@
 name: NativeMetal arm64e candidate
 on:
   push:
-    branches: [experiments/all-features-20261202]
+    branches: [experiments/all-features-20261202, experiments/native-metal-arm64e-20261202]
     paths: ['.github/workflows/native-metal-v2-candidate.yml', 'scripts/build-native-metal-v2-candidate.py']
   workflow_dispatch: {}
 permissions:
@@ -38,7 +38,7 @@ jobs:
           echo /opt/homebrew/opt/llvm/bin >> "$GITHUB_PATH"
           echo /opt/homebrew/opt/bison/bin >> "$GITHUB_PATH"
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
-          rustup target add --toolchain 1.98.0 aarch64-apple-darwin
+          rustc +1.98.0 --print target-list | grep -x arm64e-apple-darwin
       - name: Build original NativeMetal source as standalone arm64e bundle
         run: python3 device/scripts/build-native-metal-v2-candidate.py --core UniXNU --native NativeMetal --out native-out
       - uses: actions/upload-artifact@v4
