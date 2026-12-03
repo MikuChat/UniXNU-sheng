@@ -1,16 +1,22 @@
 name: sheng macOS lab
 
 on:
+  push:
+    branches: [experiments/macos-only-20261202]
+    paths:
+      - '.github/workflows/macos-lab.yml'
+      - 'scripts/sheng-cn-stage6.S'
+      - 'scripts/package-sheng-cn-boot.py'
   workflow_dispatch:
     inputs:
       core_ref:
         description: UniXNU core branch or commit
         type: string
-        default: main
+        default: 137740473de6ce9026484f69eb3c5d1703cf77ee
       root_storage:
         description: Build the userdata root image
         type: boolean
-        default: true
+        default: false
       export_build_inputs:
         description: Export cached XNU objects and the SDK for a local build
         type: boolean
@@ -22,9 +28,10 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: macos-lab-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}
+  group: macos-lab-${{ github.ref }}-${{ github.event_name }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}
   cancel-in-progress: false
 
 jobs:
@@ -44,6 +51,8 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
       UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+      INSTALLED_SEED_SHA256: a7b8ee1d82124040dd353e115b98ff1b15f246f786b73e3443c265f03e9d5325
+      BUILD_ROOT_STORAGE: ${{ inputs.root_storage && 'true' || 'false' }}
     steps:
       - name: Check out device sources
         uses: actions/checkout@v4
@@ -54,7 +63,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: ${{ inputs.core_ref }}
+          ref: ${{ inputs.core_ref || '137740473de6ce9026484f69eb3c5d1703cf77ee' }}
           path: UniXNU
           submodules: recursive
       - name: Check out firmware sources
@@ -83,6 +92,72 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
+      - name: Verify cached installation seed
+        id: seed-cache
+        run: |
+          seed=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
+          if test -f "$seed" && echo "$INSTALLED_SEED_SHA256  $seed" | shasum -a 256 -c - >/dev/null; then
+            echo 'verified=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore original installation cache
+        if: steps.seed-cache.outputs.verified != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          key: sheng-macos27-build-v1-macOS-46442814092
+          path: |
+            UniXNU/out/feeds
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/gpu-reference
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/mesa-work
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/adreno-metal-bridge
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/m2v-target
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-tu-macos27
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
+            device/drivers/Ath12kWifi/deps
+            device/.cache/firmware
+      - name: Verify original installation cache
+        id: original-seed
+        run: |
+          seed=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
+          if test -f "$seed" && echo "$INSTALLED_SEED_SHA256  $seed" | shasum -a 256 -c - >/dev/null; then
+            echo 'verified=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Retrieve original installed macOS seed from successful build
+        if: steps.original-seed.outputs.verified != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: sheng-macos-27-native-metal-v2
+          path: preserved-macos-installation
+          repository: MikuChat/UniXNU-sheng
+          run-id: '46829312020'
+          github-token: ${{ github.token }}
+      - name: Restore exact original Data seed across branch cache scopes
+        if: steps.original-seed.outputs.verified != 'true'
+        run: |
+          set -euo pipefail
+          seed=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
+          src=preserved-macos-installation/data.dbr
+          echo "$INSTALLED_SEED_SHA256  $src" | shasum -a 256 -c -
+          mkdir -p "$(dirname "$seed")"
+          cp "$src" "$seed"
+          rm -rf preserved-macos-installation
+      - name: Require original Data seed and isolate stale GPU cache
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, os, shutil
+          from pathlib import Path
+          target = Path('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos')
+          seed = target / 'runtime/data.dbr'
+          expected = os.environ['INSTALLED_SEED_SHA256']
+          if not seed.is_file() or hashlib.sha256(seed.read_bytes()).hexdigest() != expected:
+              raise SystemExit('Original installed Data seed unavailable or hash mismatch. Refuse to generate a replacement.')
+          print('PASS: preserved installation Data seed', expected)
+          for item in ('.cache/mesa-work', '.cache/gpu-reference', 'build/mesa-tu-macos27', 'build/adreno-metal-bridge', 'build/m2v-target'):
+              path = target / 'tree' / item
+              if path.is_symlink():
+                  path.unlink()
+              elif path.is_dir():
+                  shutil.rmtree(path)
+          PYTHON
       - name: Refresh pinned translator checkout
         run: |
           python3 - <<'PYTHON'
@@ -127,6 +202,10 @@ jobs:
           import hashlib, os, subprocess
           from pathlib import Path
           version = subprocess.check_output(['xcodebuild', '-version']) + subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'])
+          version += subprocess.check_output(['git', '-C', 'UniXNU', 'rev-parse', 'HEAD'])
+          version += subprocess.check_output(['git', '-C', 'device', 'rev-parse', 'HEAD:package'])
+          version += Path('device/scripts/apply-12g-ram-patches.py').read_bytes()
+          version += Path('UniXNU/patches/xnu-12377/native-4k-bootstrap-capacity.patch').read_bytes()
           key = 'sheng-macos27-kernel-v1-' + hashlib.sha256(version).hexdigest()[:16]
           with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
               output.write('key=' + key + '\n')
@@ -142,12 +221,20 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/xnu-work
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
+      - name: Apply sheng RAM build patches
+        run: |
+          git -C uefi-sheng apply --check ../device/patches/sheng-cn-memory-base.patch
+          git -C uefi-sheng apply ../device/patches/sheng-cn-memory-base.patch
+          python3 device/scripts/apply-12g-ram-patches.py --uefi uefi-sheng --unixnu UniXNU --device device
+      - name: Preserve validated sheng SEC boot diagnostics
+        run: python3 device/scripts/apply-sec-stage-diagnostics.py --uefi uefi-sheng
       - name: Prepare installation
         working-directory: UniXNU
         run: |
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
           ./unixnu fetch --os macos-27
-          if [ '${{ inputs.root_storage }}' = true ]; then
+          python3 ../device/scripts/apply-dxe-stage-diagnostics.py --uefi ../uefi-sheng --board ../device/board.toml --feeds out/feeds
+          if [ "$BUILD_ROOT_STORAGE" = true ]; then
             python3 ../device/scripts/prepare-macos-install.py
           else
             python3 ../device/scripts/prepare-macos-install.py --reuse-policies
@@ -166,7 +253,7 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/prime-list.json
           retention-days: 1
       - name: Build root storage
-        if: inputs.root_storage
+        if: env.BUILD_ROOT_STORAGE == 'true'
         working-directory: UniXNU
         run: |
           python3 - <<'PY'
@@ -182,13 +269,15 @@ jobs:
           subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
           PY
       - name: Stage device artifacts
-        env:
-          BUILD_ROOT_STORAGE: ${{ inputs.root_storage }}
         run: |
           mkdir artifacts
           target=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
           cp "$target/boot/boot.img" "$target/payload/payload.img" "$target/kernel/kernel.macho" "$target/package.manifest.json" artifacts/
+          cp uefi-sheng/Build/shengPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd artifacts/
+          MTOOLS_SKIP_CHECK=1 mcopy -i artifacts/payload.img '::/EFI/UniXNU/Payloads/kernel.macho.adt' artifacts/kernel.macho.adt
+          (cd artifacts && shasum -a 256 SILICIUM_UEFI.fd kernel.macho.adt kernel.macho payload.img boot.img > SHA256SUMS)
           cp "$target/runtime/data.dbr" artifacts/
+          cp "$target/runtime/inputs.json" artifacts/runtime-inputs.json
           cp "$target/tree/build/prime-list.txt" "$target/tree/build/prime-list.json" artifacts/
           if [ "$BUILD_ROOT_STORAGE" = true ]; then
             cp "$target/userdata/userdata-root.json" artifacts/
@@ -236,3 +325,38 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/xnu-work
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
+      - name: Package China ABL boot image
+        id: cn-boot
+        shell: bash
+        env:
+          SHENG_CN_BOOT_DONOR_SHA256: 6d96d27af98c4c2aeb6c0ca7015bf3d5e9001745cfbc16aa4e9ac3982b9a39c0
+        run: |
+          donor="$RUNNER_TEMP/sheng-cn-donor.img"
+          curl --fail --silent --show-error --location --retry 3 --max-time 180 --max-filesize 16777216 \
+            --proto '=https' --proto-redir '=https' --output "$donor.xz" \
+            https://github.com/CrossDarwin/macOS-ForSheng/releases/download/sheng-recovery-218fdcce-preview1/sheng-recovery-218FDCCE-boot.img.xz
+          echo "8fed0304acdfac65421f8523d6be727311ee5f6f8826ac20736735de0e533124  $donor.xz" | shasum -a 256 -c -
+          python3 - "$donor" <<'PYTHON'
+          import lzma, shutil, sys
+          from pathlib import Path
+          donor = Path(sys.argv[1])
+          with lzma.open(donor.with_suffix('.img.xz'), 'rb') as source, donor.open('wb') as output:
+              shutil.copyfileobj(source, output)
+          PYTHON
+          echo "$SHENG_CN_BOOT_DONOR_SHA256  $donor" | shasum -a 256 -c -
+          limit=$(python3 -c 'import tomllib; print(tomllib.load(open("device/board.toml", "rb"))["os_overrides"]["macos-27.3-26C5035r"]["bootimg"]["max_image_bytes"])')
+          llvm_bin=/opt/homebrew/opt/llvm@22/bin
+          "$llvm_bin/clang" --target=aarch64-none-elf -c device/scripts/sheng-cn-stage6.S -o "$RUNNER_TEMP/sheng-stage6.o"
+          "$llvm_bin/llvm-objcopy" -O binary --only-section=.text "$RUNNER_TEMP/sheng-stage6.o" "$RUNNER_TEMP/sheng-stage6.bin"
+          mkdir artifacts-cn
+          python3 device/scripts/package-sheng-cn-boot.py artifacts/boot.img "$donor" \
+            artifacts/SILICIUM_UEFI.fd artifacts-cn/boot-cn12g.img --stage6-shim "$RUNNER_TEMP/sheng-stage6.bin" --donor-sha256 "$SHENG_CN_BOOT_DONOR_SHA256" --max-bytes "$limit"
+          (cd artifacts-cn && shasum -a 256 boot-cn12g.img > SHA256SUMS)
+      - name: Upload China ABL boot image
+        if: steps.cn-boot.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheng-macos-27-cn-stage6
+          path: artifacts-cn/
+          compression-level: 0
+          retention-days: 1
