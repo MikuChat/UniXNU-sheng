@@ -11,7 +11,7 @@
 
 ["userdata"]
 "first_lba" = 3094592
-"last_lba" = 64007162
+"last_lba" = 30669818
 "lba_bytes" = 4096
 
 
@@ -64,7 +64,7 @@
 tool = "scripts/build-boot-runtime.py"
 target = "ios27"
 build = "24A446"
-data_gib = 215
+data_gib = 85
 skip_setup = true
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 wallpapers = ["ipados27", "ipados27-floating"]
@@ -262,6 +262,7 @@ ramdisk_max_bytes = 199229440
 # The 6 GiB bootstrap window spans the high bank. DarwinBoot lists the holes
 # and firmware reservations so XNU skips them when creating VM pages.
 "owned_memory_size" = "0x180000000"
+"owned_memory_max_size" = "0x280000000"
 "owned_memory_excluded_ranges" = 64
 # DarwinBoot records where the payload RAM disk and the entry's initrd buffer lie in the firmware's memory map
 # (sysctl kern.boot_payload_memory).
@@ -279,9 +280,8 @@ ramdisk_max_bytes = 199229440
 # The macOS seed keeps the Data template's owners, so it is made as root (runtime.py prints the command).
 "data_seed_tool" = "scripts/make-macos-data-seed.py"
 "skip_setup" = false
-# The persistent Data store sits below the 1 GiB log reserve at the end of userdata and must clear the root image
-# (16.4 GiB with OS, SystemOS, App and their .vroot tables). 215 GiB overlapped it by 36 MiB; 210 GiB leaves 5 GiB.
-"data_gib" = 210
+# Preserve the existing 85 GiB macOS Data store within the 128 GB device layout.
+"data_gib" = 85
 # The owner apfs_boot_util for the read-only root container (launchd mount-phase-1/2), with apfs-boot-shim=1.
 "boot_shims" = true
 # The audio server plug-in as a macOS driver bundle in /Library/Audio/Plug-Ins/HAL (Library/ files of the addon).
