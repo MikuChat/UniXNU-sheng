@@ -1,0 +1,231 @@
+name: sheng iPadOS 27 clean installation
+
+on:
+  push:
+    branches: [experiments/ipados27-clean-install-20261202]
+    paths:
+      - '.github/workflows/ipados-27-lab.yml'
+      - 'scripts/sheng-cn-stage6.S'
+      - 'scripts/package-sheng-cn-boot.py'
+      - 'package/KeyboardProbe.cpp'
+      - 'package/ShengSleep.cpp'
+      - 'patches/xnu-12377/sheng-startup-failure-log.patch'
+      - 'board.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipados27-clean-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  images:
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      UNIXNU_IPSW_JOBS: 16
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      GITHUB_TOKEN: ${{ github.token }}
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+    steps:
+      - name: Check out device sources
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+      - name: Check out official package core
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 47657585ad2b357de7d544e7bd94057d0cef6c13
+          path: UniXNU
+          submodules: recursive
+      - name: Check out official sheng firmware
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: 4e782bdcb040f3e5b1754b7f11f28a75e1a98871
+          path: uefi-sheng
+          submodules: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Check keyboard and sleep sources
+        working-directory: device
+        run: |
+          python3 scripts/check-keyboard-cover-host.py
+          python3 scripts/check-keyboard-service-host.py
+          python3 scripts/check-sheng-sleep-host.py
+      - name: Validate platform seed and install build tools
+        run: |
+          if ! [[ "$UNIXNU_UNIQUE_CHIP_ID" =~ ^[0-9a-fA-F]{8}$ ]]; then
+            echo 'Set repository secret UNIXNU_UNIQUE_CHIP_ID to the device platform seed' >&2
+            exit 1
+          fi
+          brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw
+          {
+            echo "$HOME/.cargo/bin"
+            echo "/opt/homebrew/opt/llvm/bin"
+            echo "/opt/homebrew/opt/lld/bin"
+            echo "/opt/homebrew/opt/bison/bin"
+          } >> "$GITHUB_PATH"
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          toolchain = Path('uefi-toolchain').resolve()
+          toolchain.mkdir()
+          for name in ('clang', 'llvm-lib', 'llvm-rc', 'lld-link'):
+              package = 'lld@22' if name == 'lld-link' else 'llvm@22'
+              source = Path('/opt/homebrew/opt') / package / 'bin' / name
+              if not source.is_file():
+                  raise SystemExit(f'Missing UEFI toolchain file {source}')
+              (toolchain / name).symlink_to(source)
+          with Path(os.environ['GITHUB_ENV']).open('a') as output:
+              output.write('CLANG_BIN=' + str(toolchain) + '/\n')
+          PYTHON
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          xcode-select -p
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Apply validated sheng RAM and SEC fixes
+        run: |
+          git -C uefi-sheng apply --check ../device/patches/sheng-cn-memory-base.patch
+          git -C uefi-sheng apply ../device/patches/sheng-cn-memory-base.patch
+          python3 device/scripts/apply-12g-ram-patches.py --uefi uefi-sheng
+          python3 device/scripts/apply-sec-stage-diagnostics.py --uefi uefi-sheng
+      - name: Pin Ath12kWifi dependencies
+        run: |
+          python3 - <<'PYTHON'
+          import json, subprocess
+          from pathlib import Path
+          root = Path('device/drivers/Ath12kWifi')
+          src = json.loads((root / 'tools/source-lock.json').read_text())['freebsd']
+          dst = root / 'deps/freebsd'
+          if not dst.exists():
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              subprocess.run(['git', 'init', str(dst)], check=True)
+              subprocess.run(['git', '-C', str(dst), 'remote', 'add', 'origin', src['url']], check=True)
+              subprocess.run(['git', '-C', str(dst), 'sparse-checkout', 'init', '--cone'], check=True)
+              subprocess.run(['git', '-C', str(dst), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', src['commit']], check=True)
+              subprocess.run(['git', '-C', str(dst), 'checkout', '--detach', src['commit']], check=True)
+          PYTHON
+      - name: Prepare verified iPadOS 27 root policies and firmware
+        working-directory: UniXNU
+        run: |
+          ./unixnu defconfig sheng_ipados27_defconfig -D ../device --os 27
+          ./unixnu fetch --os 27
+          python3 ../device/scripts/apply-dxe-stage-diagnostics.py --uefi ../uefi-sheng --board ../device/board.toml --feeds out/feeds
+          python3 ../device/scripts/prepare-ipados-install.py
+      - name: Build iPadOS kernel and fresh Data seed
+        id: build-images
+        working-directory: device
+        run: scripts/package.sh --os 27 --init-data --uefi ../uefi-sheng
+      - name: Stage boot and installation seed
+        run: |
+          set -euo pipefail
+          mkdir artifacts
+          target=UniXNU/out/sheng/ipados-27.0.1-24A446/sheng_ipados27
+          cp "$target/boot/boot.img" "$target/payload/payload.img" "$target/kernel/kernel.macho" "$target/package.manifest.json" artifacts/
+          cp uefi-sheng/Build/shengPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd artifacts/
+          cp "$target/runtime/data.dbr" artifacts/
+          cp "$target/runtime/inputs.json" artifacts/runtime-inputs.json
+          MTOOLS_SKIP_CHECK=1 mcopy -i artifacts/payload.img '::/EFI/UniXNU/Payloads/kernel.macho.adt' artifacts/kernel.macho.adt
+          mkdir artifacts/root-policies
+          for window in OS SystemOS; do
+            mkdir "artifacts/root-policies/$window"
+            for name in manifest.header.bin trusted-key.bin verification.json; do
+              cp "device/scripts/policies/ipados-27.0.1-24A446/$window/$name" "artifacts/root-policies/$window/"
+            done
+          done
+          (cd artifacts && shasum -a 256 boot.img SILICIUM_UEFI.fd kernel.macho kernel.macho.adt payload.img data.dbr package.manifest.json runtime-inputs.json > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheng-ipados-27.0.1-boot
+          path: artifacts/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Package China ABL transport
+        id: cn-boot
+        run: |
+          donor="$RUNNER_TEMP/sheng-cn-donor.img"
+          curl --fail --silent --show-error --location --retry 3 --max-time 180 --max-filesize 16777216 --proto '=https' --proto-redir '=https' --output "$donor.xz" https://github.com/CrossDarwin/macOS-ForSheng/releases/download/sheng-recovery-218fdcce-preview1/sheng-recovery-218FDCCE-boot.img.xz
+          echo "8fed0304acdfac65421f8523d6be727311ee5f6f8826ac20736735de0e533124  $donor.xz" | shasum -a 256 -c -
+          python3 - "$donor" <<'PYTHON'
+          import lzma, shutil, sys
+          from pathlib import Path
+          donor = Path(sys.argv[1])
+          with lzma.open(donor.with_suffix('.img.xz'), 'rb') as source, donor.open('wb') as output:
+              shutil.copyfileobj(source, output)
+          PYTHON
+          echo "6d96d27af98c4c2aeb6c0ca7015bf3d5e9001745cfbc16aa4e9ac3982b9a39c0  $donor" | shasum -a 256 -c -
+          llvm_bin=/opt/homebrew/opt/llvm@22/bin
+          "$llvm_bin/clang" --target=aarch64-none-elf -c device/scripts/sheng-cn-stage6.S -o "$RUNNER_TEMP/sheng-stage6.o"
+          "$llvm_bin/llvm-objcopy" -O binary --only-section=.text "$RUNNER_TEMP/sheng-stage6.o" "$RUNNER_TEMP/sheng-stage6.bin"
+          mkdir artifacts-cn
+          python3 device/scripts/package-sheng-cn-boot.py artifacts/boot.img "$donor" artifacts/SILICIUM_UEFI.fd artifacts-cn/boot-cn-ipados27.img --stage6-shim "$RUNNER_TEMP/sheng-stage6.bin" --donor-sha256 6d96d27af98c4c2aeb6c0ca7015bf3d5e9001745cfbc16aa4e9ac3982b9a39c0 --max-bytes 201326592
+          (cd artifacts-cn && shasum -a 256 boot-cn-ipados27.img > SHA256SUMS)
+      - name: Upload China ABL image
+        if: steps.cn-boot.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheng-ipados-27.0.1-cn
+          path: artifacts-cn/
+          compression-level: 0
+          retention-days: 1
+      - name: Build matching full iPadOS userdata
+        working-directory: UniXNU
+        run: |
+          python3 - <<'PYTHON'
+          import json, subprocess, sys
+          sys.path.insert(0, 'scripts')
+          from unixnu.cli import parser
+          from unixnu.config import Context
+          ctx = Context(parser().parse_args(['build', 'userdata', '-D', '../device', '--os', '27']))
+          objects = []
+          for window in ctx.board['userdata']['windows']:
+              name = window['name']
+              table = ctx.tree / 'build' / f'verified-root-{name}' / 'hashes.bin'
+              if not table.is_file():
+                  raise SystemExit(f'Missing verified root hash table: {table}')
+              objects += ['--object', f'{name}.vroot={table}']
+          subprocess.run(['./unixnu', 'build', 'userdata', '-D', '../device', '--os', '27', *objects], check=True)
+          report = json.loads((ctx.work / 'userdata/userdata-root.json').read_text())
+          if [w['name'] for w in report['windows']] != ['OS', 'SystemOS']:
+              raise SystemExit('Wrong iPadOS root window layout')
+          for window in report['windows']:
+              if window['sha256'] != ctx.board['root'][window['name'].lower() + '_image_sha256']:
+                  raise SystemExit('Root digest mismatch after userdata build')
+          reserve = (ctx.board['payload']['runtime']['data_gib'] + 1) * 2**30
+          if report['image_bytes'] + reserve > report['userdata_bytes']:
+              raise SystemExit('Root overlaps reserved Data and diagnostics storage')
+          print('PASS: matched iPadOS userdata verified')
+          PYTHON
+      - name: Compress full userdata
+        run: |
+          mkdir artifacts-root
+          target=UniXNU/out/sheng/ipados-27.0.1-24A446/sheng_ipados27
+          cp "$target/userdata/userdata-root.json" artifacts-root/
+          zstd -T0 -3 "$target/userdata/userdata-root.img" -o artifacts-root/userdata-root.img.zst
+          (cd artifacts-root && shasum -a 256 userdata-root.img.zst userdata-root.json > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheng-ipados-27.0.1-userdata
+          path: artifacts-root/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Upload build diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipados27-build-logs
+          path: |
+            UniXNU/out/sheng/*/*/logs/*.log
+            UniXNU/out/sheng/*/*/tree/build/adreno-metal-bridge/build-*.log
+            UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.log
+            UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.command.json
+          retention-days: 1
