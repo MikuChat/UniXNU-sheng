@@ -45,13 +45,12 @@
 extern void proc_name(int pid, char *buf, int size);   // bsd/sys/proc.h; the header itself clashes with the Mach types used here
 extern int proc_selfpid(void);
 #include "BootUiTraceDetails.h"
-static struct bt_entry samples[BT_MAX_THREADS];
+void *IOMallocAligned(vm_size_t,vm_offset_t);
 // Hot threads: the context-switch rate of each sampled thread between two snapshots, so a thread that is woken hundreds of times a second
 // shows even though every single stack sample finds it idle in mach_msg.
 // CPU rows: each thread's run time (user and system, xnu's recount) between two snapshots, so the threads that actually burn a frame's time
 // show by name of their stacks, which the interrupt-driven profile cannot weigh (it samples at interrupts, not at a fixed rate).
 extern uint64_t recount_thread_time_mach(struct thread *thread);
-static uint64_t sample_tid[BT_MAX_THREADS],sample_cpu[BT_MAX_THREADS];static uint32_t sample_cs[BT_MAX_THREADS];
 struct bt_prev {uint64_t tid,at,cpu;uint32_t cs;};
 #define BT_HOT 4
 #define BT_HOT_MIN_RATE 50
@@ -59,8 +58,6 @@ struct bt_prev {uint64_t tid,at,cpu;uint32_t cs;};
 #define BT_KFRAMES 12
 #define BT_CPU 4
 struct bt_hotrow {unsigned rate,cpu;char role;int peer;uint64_t tid,pc,lr,frames[BT_HOT_FRAMES],kernel[BT_KFRAMES];unsigned state,hint;int pri;uint64_t event,trap,args[3];};
-static uint64_t sample_k[BT_MAX_THREADS][BT_KFRAMES],sample_event[BT_MAX_THREADS];
-static unsigned sample_state[BT_MAX_THREADS],sample_hint[BT_MAX_THREADS];static int sample_pri[BT_MAX_THREADS];
 // All callers hold sched_lock. Switch-out can detach the stack before it takes
 // that lock and clears TH_RUN, even after the thread has set TH_WAIT.
 static void bt_kernel_stack_n(thread_t thread,uint64_t *out,unsigned count) {
@@ -78,28 +75,43 @@ static void bt_kernel_stack_n(thread_t thread,uint64_t *out,unsigned count) {
 }
 static void bt_kernel_stack(thread_t thread,uint64_t *out) {bt_kernel_stack_n(thread,out,BT_KFRAMES);}
 #define BT_ROLES 4
-static struct bt_main draft_main[BT_ROLES],published_main[BT_ROLES];
-static struct bt_prev hot_prev[BT_ROLES][BT_MAX_THREADS];
-static struct bt_hotrow hot_draft[BT_ROLES][BT_HOT],hot_published[BT_ROLES][BT_HOT];
 // Threads inside a Mach trap other than mach_msg (vm_deallocate, semaphore_wait): kept apart from the hot ones so a busy role cannot crowd
 // them out (int-235: four work-queue threads took every hot slot of backboardd while its render thread sat in vm_deallocate).
 #define BT_TRAPPED 3
-static struct bt_hotrow trap_draft[BT_ROLES][BT_TRAPPED],trap_published[BT_ROLES][BT_TRAPPED];
-static struct bt_hotrow cpu_draft[BT_ROLES][BT_CPU],cpu_published[BT_ROLES][BT_CPU];
-static struct bt_groups draft,published;
+struct bt_snapshot {
+ struct bt_groups groups;
+ struct bt_main main[BT_ROLES];
+ struct bt_hotrow hot[BT_ROLES][BT_HOT],trapped[BT_ROLES][BT_TRAPPED],cpu[BT_ROLES][BT_CPU];
+ char names[BT_ROLES][32];
+ unsigned pid[BT_ROLES],slide[BT_ROLES];
+ unsigned busy,omitted;
+};
+// The capture worker owns the draft and the scratch data. A reader holds trace_lock while using the published snapshot.
+static struct bt_workspace {
+ struct bt_snapshot snapshots[2],*draft;
+ struct bt_entry samples[BT_MAX_THREADS];
+ struct bt_prev hot_prev[BT_ROLES][BT_MAX_THREADS];
+ uint64_t sample_tid[BT_MAX_THREADS],sample_cpu[BT_MAX_THREADS],sample_k[BT_MAX_THREADS][BT_KFRAMES],sample_event[BT_MAX_THREADS];
+ uint32_t sample_cs[BT_MAX_THREADS];
+ unsigned sample_state[BT_MAX_THREADS],sample_hint[BT_MAX_THREADS];
+ int sample_pri[BT_MAX_THREADS];
+} *capture_ws;
+static const struct bt_snapshot *published;
 static unsigned trace_lock;
-static char draft_names[BT_ROLES][32],published_names[BT_ROLES][32];
-static unsigned draft_pid[BT_ROLES],published_pid[BT_ROLES],draft_slide[BT_ROLES],published_slide[BT_ROLES];
-static unsigned draft_busy,published_busy,draft_omitted,published_omitted;
 char boot_ui_trace_rows[BT_ROWS][120],boot_ui_trace_label[120];
 unsigned boot_ui_trace_ready,boot_ui_trace_groups,boot_ui_trace_threads,boot_ui_trace_pages;
 volatile unsigned boot_ui_trace_phase,boot_ui_trace_index;
 
 void boot_ui_trace_begin(void) {
- memset(draft_main,0,sizeof(draft_main));memset(hot_draft,0,sizeof(hot_draft));memset(trap_draft,0,sizeof(trap_draft));memset(cpu_draft,0,sizeof(cpu_draft));
- memset(&draft,0,sizeof(draft));memset(draft_pid,0,sizeof(draft_pid));
- memset(draft_slide,0,sizeof(draft_slide));memset(draft_names,0,sizeof(draft_names));
- draft_busy=0;draft_omitted=0;boot_ui_trace_phase=1;
+ if(!capture_ws) {
+  struct bt_workspace *ws=IOMallocAligned(sizeof(*ws),4096);
+  if(!ws)return;
+  memset(ws,0,sizeof(*ws));
+  ws->draft=&ws->snapshots[0];
+  capture_ws=ws;
+ }
+ memset(capture_ws->draft,0,sizeof(*capture_ws->draft));
+ boot_ui_trace_phase=1;
 }
 static int read_user(void *context,uint64_t address,void *bytes,unsigned size) {
  return vm_map_read_user((vm_map_t)context,address,bytes,size)!=KERN_SUCCESS;
@@ -114,25 +126,28 @@ static void lookup_peer(struct bt_entry *e,ipc_space_t space) {
  e->peer=ipc_port_get_receiver_task_locked(port,NULL);e->peer_code=(e->regs[1]&1)?0:5;ip_mq_unlock(port);
 }
 void boot_ui_trace_task(task_t task,unsigned index,int pid,const char *name,unsigned slide) {
- if(!ml_get_interrupts_enabled()){++draft_busy;return;}
+ struct bt_workspace *ws=capture_ws;
+ if(!ws)return;
+ struct bt_snapshot *draft=ws->draft;
+ if(!ml_get_interrupts_enabled()){++draft->busy;return;}
  if(index<1 || index>BT_ROLES)return;
  unsigned role=index-1;
- draft_pid[role]=(unsigned)pid;draft_slide[role]=slide;
- strlcpy(draft_names[role],name,sizeof(draft_names[role]));
- if(!task_lock_try(task)){++draft_busy;return;}
+ draft->pid[role]=(unsigned)pid;draft->slide[role]=slide;
+ strlcpy(draft->names[role],name,sizeof(draft->names[role]));
+ if(!task_lock_try(task)){++draft->busy;return;}
  vm_map_t map=task->map;
- if(!map){task_unlock(task);++draft_busy;return;}
+ if(!map){task_unlock(task);++draft->busy;return;}
  vm_map_reference(map);
  ipc_space_t space=task->itk_space;if(space)is_reference(space);
  uint64_t images=task_get_all_image_info_addr(task);
  unsigned count=0,visited=0;thread_t thread;
  queue_iterate(&task->threads,thread,thread_t,task_threads) {
-  if(visited++>=BT_MAX_THREADS){draft_omitted+=(unsigned)task->thread_count-BT_MAX_THREADS;break;}
+  if(visited++>=BT_MAX_THREADS){draft->omitted+=(unsigned)task->thread_count-BT_MAX_THREADS;break;}
   bool irq=ml_set_interrupts_enabled(false);
-  if(!simple_lock_try(&thread->sched_lock,&thread_lck_grp)){++draft_busy;ml_set_interrupts_enabled(irq);continue;}
+  if(!simple_lock_try(&thread->sched_lock,&thread_lck_grp)){++draft->busy;ml_set_interrupts_enabled(irq);continue;}
   arm_saved_state_t *state=thread->machine.upcb;
   if(state && is_saved_state64(state)) {
-   struct bt_entry *e=&samples[count];memset(e,0,sizeof(*e));sample_tid[count]=thread->thread_id;sample_cs[count]=thread->c_switch;sample_cpu[count]=recount_thread_time_mach(thread);bt_kernel_stack(thread,sample_k[count]);sample_event[count]=(uint64_t)thread->wait_event;sample_state[count]=(unsigned)thread->state;sample_hint[count]=(unsigned)thread->block_hint;sample_pri[count]=thread->sched_pri;++count;
+   struct bt_entry *e=&ws->samples[count];memset(e,0,sizeof(*e));ws->sample_tid[count]=thread->thread_id;ws->sample_cs[count]=thread->c_switch;ws->sample_cpu[count]=recount_thread_time_mach(thread);bt_kernel_stack(thread,ws->sample_k[count]);ws->sample_event[count]=(uint64_t)thread->wait_event;ws->sample_state[count]=(unsigned)thread->state;ws->sample_hint[count]=(unsigned)thread->block_hint;ws->sample_pri[count]=thread->sched_pri;++count;
    e->index=visited;e->role=role?"BSTU"[role&3]:(!strcmp(name,"chronod")?'C':(!strcmp(name,"liveactivitiesd")?'L':'B'));
    e->pc=BT_STRIP_USER_PC((uint64_t)get_saved_state_pc(state));e->lr=BT_STRIP_USER_PC((uint64_t)get_saved_state_lr(state));
    e->fp=(uint64_t)get_saved_state_fp(state);
@@ -146,12 +161,12 @@ void boot_ui_trace_task(task_t task,unsigned index,int pid,const char *name,unsi
  // No thread pointers or suspended threads survive collection. The copied FP
  // can race with a running task, so malformed/changed chains are reported.
  for(unsigned i=0;i<count;++i) {
-  boot_ui_trace_phase=role?5:4;boot_ui_trace_index=samples[i].index;
-  lookup_peer(&samples[i],space);
+  boot_ui_trace_phase=role?5:4;boot_ui_trace_index=ws->samples[i].index;
+  lookup_peer(&ws->samples[i],space);
   boot_ui_trace_phase=role?3:2;
-  if(samples[i].index==1) {
-   struct bt_main *main=&draft_main[role];main->entry=samples[i];main->pid=pid;main->slide=slide;
-   memcpy(main->kernel,sample_k[i],sizeof(main->kernel));main->kevent=sample_event[i];main->kstate=sample_state[i];main->khint=sample_hint[i];
+  if(ws->samples[i].index==1) {
+   struct bt_main *main=&draft->main[role];main->entry=ws->samples[i];main->pid=pid;main->slide=slide;
+   memcpy(main->kernel,ws->sample_k[i],sizeof(main->kernel));main->kevent=ws->sample_event[i];main->kstate=ws->sample_state[i];main->khint=ws->sample_hint[i];
    if(!main->entry.error)bt_walk_n(&main->entry,read_user,map,main->frames,32);
    main->error=main->entry.error;
    uint64_t info[2]={0},image[3]={0};main->image_error=1;
@@ -161,8 +176,8 @@ void boot_ui_trace_task(task_t task,unsigned index,int pid,const char *name,unsi
     main->image=image[0];main->image_error=0;
    }
   }
-  if(!samples[i].error)bt_walk(&samples[i],read_user,map);
-  bt_add(&draft,&samples[i]);
+  if(!ws->samples[i].error)bt_walk(&ws->samples[i],read_user,map);
+  bt_add(&draft->groups,&ws->samples[i]);
  }
  {
   // Rates against the previous snapshot of the same thread; the four hottest of the role are kept with their stacks.
@@ -170,70 +185,77 @@ void boot_ui_trace_task(task_t task,unsigned index,int pid,const char *name,unsi
   for(unsigned i=0;i<count;++i) {
    struct bt_prev *slot=NULL,*free_slot=NULL;
    for(unsigned k=0;k<BT_MAX_THREADS;++k) {
-    if(hot_prev[role][k].tid==sample_tid[i]){slot=&hot_prev[role][k];break;}
-    if(!free_slot && !hot_prev[role][k].tid)free_slot=&hot_prev[role][k];
+    if(ws->hot_prev[role][k].tid==ws->sample_tid[i]){slot=&ws->hot_prev[role][k];break;}
+    if(!free_slot && !ws->hot_prev[role][k].tid)free_slot=&ws->hot_prev[role][k];
    }
    unsigned rate=0,cpu=0;
    if(slot && now>slot->at) {
     uint64_t ns=0;absolutetime_to_nanoseconds(now-slot->at,&ns);
-    const uint32_t switches=sample_cs[i]-slot->cs;
+    const uint32_t switches=ws->sample_cs[i]-slot->cs;
     rate=ns?(unsigned)((uint64_t)switches*UINT64_C(1000000000)/ns):0;
-    uint64_t ran=0;if(sample_cpu[i]>slot->cpu)absolutetime_to_nanoseconds(sample_cpu[i]-slot->cpu,&ran);
+    uint64_t ran=0;if(ws->sample_cpu[i]>slot->cpu)absolutetime_to_nanoseconds(ws->sample_cpu[i]-slot->cpu,&ran);
     cpu=ns?(unsigned)(ran*1000/ns):0;   /* per mille of one core */
    }
    if(cpu>=10) {
     unsigned at=BT_CPU;
-    for(unsigned h=0;h<BT_CPU;++h)if(cpu>cpu_draft[role][h].cpu){at=h;break;}
+    for(unsigned h=0;h<BT_CPU;++h)if(cpu>draft->cpu[role][h].cpu){at=h;break;}
     if(at<BT_CPU) {
-     for(unsigned h=BT_CPU-1;h>at;--h)cpu_draft[role][h]=cpu_draft[role][h-1];
-     struct bt_hotrow *row=&cpu_draft[role][at];memset(row,0,sizeof(*row));
-     row->rate=rate;row->cpu=cpu;row->role=samples[i].role;row->peer=samples[i].peer;row->tid=sample_tid[i];
-     row->pc=samples[i].pc;row->lr=samples[i].lr;
-     memcpy(row->kernel,sample_k[i],sizeof(row->kernel));row->event=sample_event[i];row->state=sample_state[i];row->hint=sample_hint[i];row->pri=sample_pri[i];
-     {struct bt_entry deep=samples[i];deep.error=0;bt_walk_n(&deep,read_user,map,row->frames,BT_HOT_FRAMES);}
+     for(unsigned h=BT_CPU-1;h>at;--h)draft->cpu[role][h]=draft->cpu[role][h-1];
+     struct bt_hotrow *row=&draft->cpu[role][at];memset(row,0,sizeof(*row));
+     row->rate=rate;row->cpu=cpu;row->role=ws->samples[i].role;row->peer=ws->samples[i].peer;row->tid=ws->sample_tid[i];
+     row->pc=ws->samples[i].pc;row->lr=ws->samples[i].lr;
+     memcpy(row->kernel,ws->sample_k[i],sizeof(row->kernel));row->event=ws->sample_event[i];row->state=ws->sample_state[i];row->hint=ws->sample_hint[i];row->pri=ws->sample_pri[i];
+     {struct bt_entry deep=ws->samples[i];deep.error=0;bt_walk_n(&deep,read_user,map,row->frames,BT_HOT_FRAMES);}
     }
    }
-   const int64_t trap=(int64_t)samples[i].trap;
+   const int64_t trap=(int64_t)ws->samples[i].trap;
    if(trap<0 && trap!=-31 && trap!=-47) {
     for(unsigned t=0;t<BT_TRAPPED;++t) {
-     struct bt_hotrow *row=&trap_draft[role][t];if(row->tid)continue;
-     row->rate=rate?rate:1;row->role=samples[i].role;row->peer=samples[i].peer;row->tid=sample_tid[i];
-     row->pc=samples[i].pc;row->lr=samples[i].lr;
-     memcpy(row->kernel,sample_k[i],sizeof(row->kernel));row->event=sample_event[i];row->state=sample_state[i];row->hint=sample_hint[i];row->pri=sample_pri[i];
-     row->trap=samples[i].trap;for(unsigned a=0;a<3;++a)row->args[a]=samples[i].regs[a];
-     {struct bt_entry deep=samples[i];deep.error=0;bt_walk_n(&deep,read_user,map,row->frames,BT_HOT_FRAMES);}
+     struct bt_hotrow *row=&draft->trapped[role][t];if(row->tid)continue;
+     row->rate=rate?rate:1;row->role=ws->samples[i].role;row->peer=ws->samples[i].peer;row->tid=ws->sample_tid[i];
+     row->pc=ws->samples[i].pc;row->lr=ws->samples[i].lr;
+     memcpy(row->kernel,ws->sample_k[i],sizeof(row->kernel));row->event=ws->sample_event[i];row->state=ws->sample_state[i];row->hint=ws->sample_hint[i];row->pri=ws->sample_pri[i];
+     row->trap=ws->samples[i].trap;for(unsigned a=0;a<3;++a)row->args[a]=ws->samples[i].regs[a];
+     {struct bt_entry deep=ws->samples[i];deep.error=0;bt_walk_n(&deep,read_user,map,row->frames,BT_HOT_FRAMES);}
      break;
     }
    }
    {
     if(rate>=BT_HOT_MIN_RATE) {
      unsigned at=BT_HOT;
-     for(unsigned h=0;h<BT_HOT;++h)if(rate>hot_draft[role][h].rate){at=h;break;}
+     for(unsigned h=0;h<BT_HOT;++h)if(rate>draft->hot[role][h].rate){at=h;break;}
      if(at<BT_HOT) {
-      for(unsigned h=BT_HOT-1;h>at;--h)hot_draft[role][h]=hot_draft[role][h-1];
-      struct bt_hotrow *row=&hot_draft[role][at];memset(row,0,sizeof(*row));
-      row->rate=rate;row->role=samples[i].role;row->peer=samples[i].peer;row->tid=sample_tid[i];
-      row->pc=samples[i].pc;row->lr=samples[i].lr;
-      memcpy(row->kernel,sample_k[i],sizeof(row->kernel));row->event=sample_event[i];row->state=sample_state[i];row->hint=sample_hint[i];row->pri=sample_pri[i];
-      {struct bt_entry deep=samples[i];deep.error=0;bt_walk_n(&deep,read_user,map,row->frames,BT_HOT_FRAMES);}   /* deeper than the grouped 8 frames: names the thread */
+      for(unsigned h=BT_HOT-1;h>at;--h)draft->hot[role][h]=draft->hot[role][h-1];
+      struct bt_hotrow *row=&draft->hot[role][at];memset(row,0,sizeof(*row));
+      row->rate=rate;row->role=ws->samples[i].role;row->peer=ws->samples[i].peer;row->tid=ws->sample_tid[i];
+      row->pc=ws->samples[i].pc;row->lr=ws->samples[i].lr;
+      memcpy(row->kernel,ws->sample_k[i],sizeof(row->kernel));row->event=ws->sample_event[i];row->state=ws->sample_state[i];row->hint=ws->sample_hint[i];row->pri=ws->sample_pri[i];
+      {struct bt_entry deep=ws->samples[i];deep.error=0;bt_walk_n(&deep,read_user,map,row->frames,BT_HOT_FRAMES);}   /* deeper than the grouped 8 frames: names the thread */
      }
     }
    }
-   if(!slot)slot=free_slot?free_slot:&hot_prev[role][i%BT_MAX_THREADS];
-   slot->tid=sample_tid[i];slot->cs=sample_cs[i];slot->cpu=sample_cpu[i];slot->at=now;
+   if(!slot)slot=free_slot?free_slot:&ws->hot_prev[role][i%BT_MAX_THREADS];
+   slot->tid=ws->sample_tid[i];slot->cs=ws->sample_cs[i];slot->cpu=ws->sample_cpu[i];slot->at=now;
   }
  }
  if(space)is_release(space);
  vm_map_deallocate(map);boot_ui_trace_phase=1;
 }
 void boot_ui_trace_publish(void) {
- if(!__atomic_exchange_n(&trace_lock,1,__ATOMIC_ACQUIRE)) {
-  published=draft;memcpy(published_main,draft_main,sizeof(draft_main));memcpy(hot_published,hot_draft,sizeof(hot_draft));memcpy(trap_published,trap_draft,sizeof(trap_draft));memcpy(cpu_published,cpu_draft,sizeof(cpu_draft));memcpy(published_pid,draft_pid,sizeof(draft_pid));
-  memcpy(published_slide,draft_slide,sizeof(draft_slide));memcpy(published_names,draft_names,sizeof(draft_names));
-  published_busy=draft_busy;published_omitted=draft_omitted;
+ struct bt_workspace *ws=capture_ws;
+ if(ws && !__atomic_exchange_n(&trace_lock,1,__ATOMIC_ACQUIRE)) {
+  published=ws->draft;
+  ws->draft=(ws->draft==&ws->snapshots[0])?&ws->snapshots[1]:&ws->snapshots[0];
   __atomic_store_n(&trace_lock,0,__ATOMIC_RELEASE);
  }
  boot_ui_trace_phase=0;
+}
+// A successful read keeps the lock held so the worker cannot reclaim the snapshot as its next draft.
+static const struct bt_snapshot *boot_ui_trace_read(void) {
+ if(__atomic_exchange_n(&trace_lock,1,__ATOMIC_ACQUIRE))return NULL;
+ if(published)return published;
+ __atomic_store_n(&trace_lock,0,__ATOMIC_RELEASE);
+ return NULL;
 }
 // The live banner's view of one traced role (1 = the boot-ui-focus2 process, SpringBoard): with detail, the main thread's saved registers and
 // its first 24 frame-pointer return addresses, then every other thread group; without, a name row and every group including the main
@@ -241,8 +263,10 @@ void boot_ui_trace_publish(void) {
 // chain (idle workqueue threads) are left out. Raw hex user addresses; cache+ is the shared cache slide and image the main executable's
 // header. Returns the number of rows written (0 while the trace is being published).
 unsigned boot_ui_trace_role_rows(unsigned role,char rows[][120],unsigned max,unsigned detail) {
- if(role>=BT_ROLES || max<6 || __atomic_exchange_n(&trace_lock,1,__ATOMIC_ACQUIRE))return 0;
- unsigned n=0;const struct bt_main *m=&published_main[role];const struct bt_entry *e=&m->entry;const char c=bt_role_char(role,m);
+ if(role>=BT_ROLES || max<6)return 0;
+ const struct bt_snapshot *snapshot=boot_ui_trace_read();
+ if(!snapshot)return 0;
+ unsigned n=0;const struct bt_main *m=&snapshot->main[role];const struct bt_entry *e=&m->entry;const char c=bt_role_char(role,m);
  if(m->pid && detail) {
   snprintf(rows[n++],120,"STK%c p%d cache+%x image=%llx pc=%llx lr=%llx fperr=%u peer=%d/e%u",c,m->pid,m->slide,m->image,e->pc,e->lr,m->error,
    e->peer,e->peer_code);
@@ -260,11 +284,11 @@ unsigned boot_ui_trace_role_rows(unsigned role,char rows[][120],unsigned max,uns
    for(unsigned i=0;i<6 && at>0 && at<119;++i)at+=snprintf(rows[n]+at,120-at," %llx",(unsigned long long)VM_KERNEL_UNSLIDE(m->kernel[row*6+i]));
    ++n;
   }
- } else if(published_pid[role]) {
-  snprintf(rows[n++],120,"STK%c %.31s p%u cache+%x image=%llx",c,published_names[role],published_pid[role],published_slide[role],m->image);
+ } else if(snapshot->pid[role]) {
+  snprintf(rows[n++],120,"STK%c %.31s p%u cache+%x image=%llx",c,snapshot->names[role],snapshot->pid[role],snapshot->slide[role],m->image);
  }
- for(unsigned g=0;g<published.count && n<max;++g) {
-  const struct bt_entry *t=&published.entries[g];
+ for(unsigned g=0;g<snapshot->groups.count && n<max;++g) {
+  const struct bt_entry *t=&snapshot->groups.entries[g];
   if(t->role!=c || (detail && t->index==1 && t->count==1) || !t->frames[0])continue;   // a main group of several threads names the others
   // The name of the process this thread waits on (a synchronous XPC or mach_msg to a daemon), so a stall names its peer instead of only a pid.
   char peer[17]="";if(t->peer>0)proc_name(t->peer,peer,sizeof peer);
@@ -305,14 +329,15 @@ static unsigned hot_row(const struct bt_hotrow *r,unsigned pid,char rows[][120],
 // the threads inside a Mach trap other than mach_msg (TRP rows): thread id, Mach peer, PC, LR, frames, kernel frames and trap arguments.
 // Returns the number of rows (0 while the trace is being published).
 unsigned boot_ui_trace_hot_rows(char rows[][120],unsigned max) {
- if(__atomic_exchange_n(&trace_lock,1,__ATOMIC_ACQUIRE))return 0;
+ const struct bt_snapshot *snapshot=boot_ui_trace_read();
+ if(!snapshot)return 0;
  unsigned n=0;
  for(unsigned role=0;role<BT_ROLES;++role)
-  for(unsigned t=0;t<BT_TRAPPED && n<max;++t)if(trap_published[role][t].tid)n=hot_row(&trap_published[role][t],published_pid[role],rows,n,max);
+  for(unsigned t=0;t<BT_TRAPPED && n<max;++t)if(snapshot->trapped[role][t].tid)n=hot_row(&snapshot->trapped[role][t],snapshot->pid[role],rows,n,max);
  for(unsigned role=0;role<BT_ROLES;++role)
-  for(unsigned h=0;h<BT_HOT && n<max;++h)if(hot_published[role][h].rate)n=hot_row(&hot_published[role][h],published_pid[role],rows,n,max);
+  for(unsigned h=0;h<BT_HOT && n<max;++h)if(snapshot->hot[role][h].rate)n=hot_row(&snapshot->hot[role][h],snapshot->pid[role],rows,n,max);
  for(unsigned role=0;role<BT_ROLES;++role)
-  for(unsigned h=0;h<BT_CPU && n<max;++h)if(cpu_published[role][h].cpu)n=hot_row(&cpu_published[role][h],published_pid[role],rows,n,max);
+  for(unsigned h=0;h<BT_CPU && n<max;++h)if(snapshot->cpu[role][h].cpu)n=hot_row(&snapshot->cpu[role][h],snapshot->pid[role],rows,n,max);
  __atomic_store_n(&trace_lock,0,__ATOMIC_RELEASE);
  return n;
 }
@@ -320,31 +345,37 @@ unsigned boot_ui_trace_hot_rows(char rows[][120],unsigned max) {
 // not itself). 0 = none, -1 = the trace is being published (keep the previous answer).
 int boot_ui_trace_role_peer(unsigned role) {
  if(role>=BT_ROLES || __atomic_exchange_n(&trace_lock,1,__ATOMIC_ACQUIRE))return -1;
- const char c=bt_role_char(role,&published_main[role]);int own=(int)published_pid[role],found=0;
- for(unsigned g=0;g<published.count && !found;++g) {
-  const struct bt_entry *t=&published.entries[g];
+ const struct bt_snapshot *snapshot=published;
+ if(!snapshot) {
+  __atomic_store_n(&trace_lock,0,__ATOMIC_RELEASE);
+  return 0;
+ }
+ const char c=bt_role_char(role,&snapshot->main[role]);int own=(int)snapshot->pid[role],found=0;
+ for(unsigned g=0;g<snapshot->groups.count && !found;++g) {
+  const struct bt_entry *t=&snapshot->groups.entries[g];
   if(t->role==c && t->peer>1 && t->peer!=own && !t->peer_code)found=t->peer;
  }
  __atomic_store_n(&trace_lock,0,__ATOMIC_RELEASE);
  return own?found:0;
 }
 void boot_ui_trace_snapshot(unsigned seconds) {
- if(__atomic_exchange_n(&trace_lock,1,__ATOMIC_ACQUIRE))return;
- unsigned groups_pages=(published.count+BT_ROWS-1)/BT_ROWS;if(!groups_pages)groups_pages=1;
+ const struct bt_snapshot *snapshot=boot_ui_trace_read();
+ if(!snapshot)return;
+ unsigned groups_pages=(snapshot->groups.count+BT_ROWS-1)/BT_ROWS;if(!groups_pages)groups_pages=1;
  unsigned main_pages=0;
- if(published_main[0].pid || published_main[1].pid)main_pages=1;
- if(published_main[2].pid || published_main[3].pid)main_pages=2;
+ if(snapshot->main[0].pid || snapshot->main[1].pid)main_pages=1;
+ if(snapshot->main[2].pid || snapshot->main[3].pid)main_pages=2;
  unsigned pages=groups_pages+main_pages;
  unsigned page=(seconds/8)%pages;
- if(page>=groups_pages)bt_main_rows(published_main,(page-groups_pages)*2,boot_ui_trace_rows);
- else bt_rows(&published,page,boot_ui_trace_rows);
+ if(page>=groups_pages)bt_main_rows(snapshot->main,(page-groups_pages)*2,boot_ui_trace_rows);
+ else bt_rows(&snapshot->groups,page,boot_ui_trace_rows);
  snprintf(boot_ui_trace_label,sizeof(boot_ui_trace_label),
   "STACK64 %u/%u %c=p%u+%x S=p%u+%x T=p%u U=p%u T%u G%u b%u o%u rd%u %s",
-  page+1,pages,!strcmp(published_names[0],"chronod")?'C':(!strcmp(published_names[0],"liveactivitiesd")?'L':'B'),published_pid[0],published_slide[0],published_pid[1],published_slide[1],published_pid[2],published_pid[3],
-  published.threads,published.count,published_busy,published_omitted,published.read_failures,
+  page+1,pages,!strcmp(snapshot->names[0],"chronod")?'C':(!strcmp(snapshot->names[0],"liveactivitiesd")?'L':'B'),snapshot->pid[0],snapshot->slide[0],snapshot->pid[1],snapshot->slide[1],snapshot->pid[2],snapshot->pid[3],
+  snapshot->groups.threads,snapshot->groups.count,snapshot->busy,snapshot->omitted,snapshot->groups.read_failures,
   page>=groups_pages?"MAIN32":"PC/LR/FP8; last=MAIN32");
- boot_ui_trace_ready=published.threads!=0;boot_ui_trace_groups=published.count;
- boot_ui_trace_threads=published.threads;boot_ui_trace_pages=pages;
+ boot_ui_trace_ready=snapshot->groups.threads!=0;boot_ui_trace_groups=snapshot->groups.count;
+ boot_ui_trace_threads=snapshot->groups.threads;boot_ui_trace_pages=pages;
  __atomic_store_n(&trace_lock,0,__ATOMIC_RELEASE);
 }
 // One kernel thread found by its name (a driver asks for its network input thread when that stops taking packets): state, block hint,
@@ -437,7 +468,7 @@ proc_t proc_find(int);
 int proc_rele(proc_t);
 task_t proc_task(proc_t);
 void proc_iterate(unsigned,int (*)(proc_t,void *),void *,int (*)(proc_t,void *),void *);
-void *IOMallocAligned(vm_size_t,vm_offset_t);
+
 #define CS_TARGETS 2
 #define CS_RING 262144   // BootDiagExport.c ClientRing
 struct cs_rec {uint64_t abs;int32_t pid;uint16_t state;int16_t pri;uint32_t cs;int32_t peer;uint64_t cpu,wait,frames[11];};
@@ -544,7 +575,7 @@ struct bt_stuck {int pid;char name[20];uint64_t tid,event,kernel[BT_STUCK_FRAMES
                  uint64_t object,vnode,offset;uint32_t activity,resident;uint16_t paging,oflags,page;uint8_t have,depth;char file[36];};
 static struct bt_stuck *stuck_draft,*stuck_published;   // allocated at the first scan: the kernel's __DATA has no room for them
 static unsigned stuck_draft_count,stuck_published_count,stuck_clock,stuck_total;
-static struct {uint64_t tid,event;uint32_t switches;uint16_t since,seen;} stuck_seen[BT_STUCK_SEEN];
+static struct {uint64_t tid,event;uint32_t switches;uint16_t since,seen;} *stuck_seen;
 #if BT_STUCK_VM
 static bool stuck_vm_hint(unsigned hint) {return hint==kThreadWaitPageBusy || (hint>=kThreadWaitPLReqInProgress && hint<=kThreadWaitPageInThrottle);}
 #else
@@ -654,6 +685,11 @@ static int stuck_one(proc_t p,void *arg) {
 void boot_stuck_scan(unsigned seconds) {
  static unsigned last;
  if(seconds<last+5)return;
+ if(!stuck_seen) {
+  stuck_seen=IOMallocAligned(BT_STUCK_SEEN*sizeof(*stuck_seen),4096);
+  if(!stuck_seen)return;
+  memset(stuck_seen,0,BT_STUCK_SEEN*sizeof(*stuck_seen));
+ }
  if(!stuck_draft) {
   struct bt_stuck *both=(struct bt_stuck *)IOMallocAligned(2*BT_STUCK*sizeof(struct bt_stuck),4096);
   if(!both)return;
@@ -737,10 +773,15 @@ static unsigned kcpu_published_count,kcpu_interval,kcpu_total_ms;
 // The time each thread had at the last scan, hashed by thread id with linear probing. An entry no scan has refreshed since the one
 // before the current is free again (its thread ended), so two live threads with the same hash each keep a slot.
 #define BT_KCPU_PROBE 16
-static struct {uint64_t tid,time;uint32_t scan;} kcpu_seen[BT_KCPU_SEEN];
+static struct {uint64_t tid,time;uint32_t scan;} *kcpu_seen;
 void boot_kcpu_scan(unsigned seconds) {
  static unsigned last;
  if(seconds<last+10)return;
+ if(!kcpu_seen) {
+  kcpu_seen=IOMallocAligned(BT_KCPU_SEEN*sizeof(*kcpu_seen),4096);
+  if(!kcpu_seen)return;
+  memset(kcpu_seen,0,BT_KCPU_SEEN*sizeof(*kcpu_seen));
+ }
  const unsigned interval=seconds-last;
  if(!task_lock_try(kernel_task))return;
  static uint32_t scan;

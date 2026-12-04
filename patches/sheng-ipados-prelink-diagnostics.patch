@@ -1,0 +1,30 @@
+diff --git a/fileset_layout.py b/fileset_layout.py
+--- a/fileset_layout.py
++++ b/fileset_layout.py
+@@ -111,7 +111,9 @@
+         code_end = self.end('__KLD')
+         # The old kernel boot segment and prelink XML are replaceable, provided
+         # no retained kext uses them. Move XML into its own mapping below.
+-        if code_end > self.roots['__DATA']['va']:
+-            raise ValueError('Native code would collide with collection data')
++        data_begin = self.roots['__DATA']['va']
++        if code_end > data_begin:
++            raise ValueError(f'Native code would collide with collection data: '
++                             f'end {code_end:#x}, data start {data_begin:#x}, excess {code_end - data_begin:#x} bytes')
+         self.roots.pop('__TEXT_BOOT_EXEC', None)
+         code['size'] = code['filesize'] = code_end - code['va']
+@@ -230,7 +232,12 @@
+             begin, end = self.placements[segment['name']], self.end(segment['name'])
+             if begin % PAGE:
+                 raise ValueError('Unaligned native segment')
+-            if any(begin < e and b < end for b, e in self.occupied + placed):
+-                raise ValueError(f'Native {segment["name"]} overlaps a retained segment')
++            overlap = next(((b, e) for b, e in self.occupied + placed if begin < e and b < end), None)
++            if overlap:
++                b, e = overlap
++                sections = ', '.join(f'{s["name"]}={s["size"]:#x}' for s in self.native.sections
++                                     if s['segment'] == segment['name'] and s['size'])
++                raise ValueError(f'Native {segment["name"]} [{begin:#x}, {end:#x}) overlaps the occupied range '
++                                 f'[{b:#x}, {e:#x}) by {min(end, e)-max(begin, b):#x} bytes; sections: {sections}')
+             if not any(s['va'] <= begin and end <= s['va'] + s['size'] for s in self.roots.values()):
+                 raise ValueError(f'Native {segment["name"]} is outside collection mappings')

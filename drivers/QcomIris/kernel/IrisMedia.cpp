@@ -87,9 +87,13 @@ struct Note {   /* what the event thread hands to the sink */
     uint32_t event;
 };
 
-Media gTable[MaxSessions];
+/* Allocate on the first decoder open. Keep the storage for the lifetime of the device's event thread. */
+struct MediaStorage {
+    Media table[MaxSessions];
+    Note ring[RingSize];
+};
+MediaStorage *gStorage;          /* published and accessed under the device's lock */
 uint32_t gNextId = 1;
-Note gRing[RingSize];
 uint32_t gHead, gTail;          /* under the device's lock */
 bool gThreadStarted;
 void (*gSink)(void *, const uint8_t *, uint32_t);
@@ -97,7 +101,8 @@ void *gSinkContext;
 
 IOLock *lock() { return QcomIrisDeviceLock(); }
 Media *find(uint32_t id) {
-    for (Media &m : gTable) if (m.used && m.id == id) return &m;
+    if (!gStorage) return nullptr;
+    for (Media &m : gStorage->table) if (m.used && m.id == id) return &m;
     return nullptr;
 }
 Media *ofIris(struct qcom_iris_session *is) {
@@ -121,8 +126,8 @@ void note(const Note &n) {
         iris_media_stats[6] = iris_media_stats[6] + 1;
         return;
     }
-    gRing[gHead++ % RingSize] = n;
-    IOLockWakeup(lock(), &gRing, true);
+    gStorage->ring[gHead++ % RingSize] = n;
+    IOLockWakeup(lock(), &gHead, true);
 }
 void noteEvent(Media *m, uint32_t kind, uint32_t event) {
     Note n = {};
@@ -143,8 +148,8 @@ void eventThread(void *, wait_result_t) {
     IOLock *l = lock();
     IOLockLock(l);
     for (;;) {
-        while (gHead == gTail) IOLockSleep(l, &gRing, THREAD_UNINT);
-        const Note n = gRing[gTail++ % RingSize];
+        while (gHead == gTail) IOLockSleep(l, &gHead, THREAD_UNINT);
+        const Note n = gStorage->ring[gTail++ % RingSize];
         void (*sink)(void *, const uint8_t *, uint32_t) = gSink;
         void *context = gSinkContext;
         IOLockUnlock(l);
@@ -441,9 +446,17 @@ void iris_media_set_sink(unsigned device, void (*sink)(void *, const uint8_t *, 
 
 int iris_media_open(unsigned device, uint32_t *session) {
     if (!iris_media_is_up(device) || !session) return Enodev;
-    IOLockLock(lock());
+    IOLock *l = lock();
+    IOLockLock(l);
+    if (!gStorage) {
+        gStorage = static_cast<MediaStorage *>(IOMallocZero(sizeof(MediaStorage)));
+        if (!gStorage) {
+            IOLockUnlock(l);
+            return Enomem;
+        }
+    }
     Media *m = nullptr;
-    for (Media &candidate : gTable) if (!candidate.used) { m = &candidate; break; }
+    for (Media &candidate : gStorage->table) if (!candidate.used) { m = &candidate; break; }
     if (m) {
         memset(m, 0, sizeof *m);
         m->used = true;
@@ -452,7 +465,7 @@ int iris_media_open(unsigned device, uint32_t *session) {
         *session = m->id;
         iris_media_stats[0] = iris_media_stats[0] + 1;
     }
-    IOLockUnlock(lock());
+    IOLockUnlock(l);
     return m ? 0 : Ebusy;
 }
 

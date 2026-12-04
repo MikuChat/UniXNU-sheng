@@ -3,12 +3,13 @@
 from pathlib import Path
 import json,hashlib,subprocess
 root=Path(__file__).resolve().parents[1];out=root/'build/cpu-desktop/ui-trace';out.mkdir(parents=True,exist_ok=True)
-s=(root/'kits/sheng/BootUiTraceProbe.c').read_text();body=s[s.index('static struct bt_entry samples'):s.index('// One kernel thread found')]
+s=(root/'kits/sheng/BootUiTraceProbe.c').read_text();body=s[s.index('void *IOMallocAligned('):s.index('// One kernel thread found')]
 prefix=r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <assert.h>
 #include <pthread.h>
 #include "BootUiTraceCore.h"
@@ -40,6 +41,17 @@ static bool image_present;
 struct map {struct task *owner;unsigned refs;int fail;uint64_t fp[32],lr[32];};typedef struct map *vm_map_t;
 struct task {bool busy;vm_map_t map;unsigned thread_count;thread_t threads;ipc_space_t itk_space;};typedef struct task *task_t;
 static bool interrupts=true;
+typedef size_t vm_size_t;
+typedef size_t vm_offset_t;
+#define VM_KERNEL_UNSLIDE(x) (x)
+#define VM_KERNEL_UNSLIDE_OR_PERM(x) (x)
+static bool fail_workspace;
+static unsigned workspace_attempts;
+void *IOMallocAligned(vm_size_t size,vm_offset_t alignment) {
+ assert(interrupts && alignment==4096);
+ ++workspace_attempts;
+ return fail_workspace?NULL:malloc(size);
+}
 static int thread_lck_grp;
 static bool task_lock_try(task_t t){if(t->busy)return false;t->busy=true;return true;}
 static void task_unlock(task_t t){assert(t->busy);t->busy=false;}
@@ -90,37 +102,42 @@ static uint64_t decode(const char *s){static const char digits[]="0123456789ABCD
 int main(void){
  for(unsigned i=0;i<39;++i){uint64_t v=(UINT64_C(1)<<i)-1;char token[9];bt_address(token,v);assert(strlen(token)<=7&&decode(token)==v);}
  for(unsigned n=0;n<10000;++n){uint64_t v=((uint64_t)n*UINT64_C(771723231))&((UINT64_C(1)<<39)-1);char token[9];bt_address(token,v);assert(decode(token)==v);}
- setup(3);boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0x1863c000);assert(!task.busy&&interrupts&&!map.refs&&draft.threads==3&&draft.count==1&&draft.entries[0].count==3);
- boot_ui_trace_task(&task,2,26,"SpringBoard",0x1863c000);assert(draft.count==2&&draft.threads==6);boot_ui_trace_publish();boot_ui_trace_snapshot(0);
+ setup(1);fail_workspace=true;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);boot_ui_trace_publish();
+ assert(!capture_ws&&!published&&!task.busy&&!map.refs&&boot_ui_trace_phase==0&&workspace_attempts==1);
+ assert(boot_ui_trace_role_peer(0)==0&&!trace_lock);
+ boot_ui_trace_snapshot(0);assert(!boot_ui_trace_ready&&!trace_lock);
+ fail_workspace=false;
+ setup(3);boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0x1863c000);assert(!task.busy&&interrupts&&!map.refs&&capture_ws->draft->groups.threads==3&&capture_ws->draft->groups.count==1&&capture_ws->draft->groups.entries[0].count==3);
+ boot_ui_trace_task(&task,2,26,"SpringBoard",0x1863c000);assert(capture_ws->draft->groups.count==2&&capture_ws->draft->groups.threads==6);boot_ui_trace_publish();boot_ui_trace_snapshot(0);
  assert(boot_ui_trace_ready&&boot_ui_trace_groups==2&&boot_ui_trace_pages==2&&strstr(boot_ui_trace_label,"B=p57+1863c000")&&strstr(boot_ui_trace_rows[0],"B01x3")&&strstr(boot_ui_trace_rows[0]+60,"S01x3"));
  setup(1);struct space space={.owner=&task,.port={.pid=1}};task.itk_space=&space;
  native_regs[16]=UINT64_MAX-46;native_regs[1]=3;native_regs[3]=0x1234;native_regs[4]=UINT64_C(0x10000000)<<32;image_present=true;
  boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0xc14000);
- assert(!space.refs&&!space.port.locked&&draft.entries[0].peer==1&&draft.entries[0].peer_code==0&&draft_main[0].frames[31]==map.lr[31]&&!draft_main[0].error&&draft_main[0].image==0x118ce8000&&!draft_main[0].image_error);
- native_regs[1]=2;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0xc14000);assert(draft.entries[0].peer_code==5&&draft.entries[0].peer==1&&!space.refs);
+ assert(!space.refs&&!space.port.locked&&capture_ws->draft->groups.entries[0].peer==1&&capture_ws->draft->groups.entries[0].peer_code==0&&capture_ws->draft->main[0].frames[31]==map.lr[31]&&!capture_ws->draft->main[0].error&&capture_ws->draft->main[0].image==0x118ce8000&&!capture_ws->draft->main[0].image_error);
+ native_regs[1]=2;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0xc14000);assert(capture_ws->draft->groups.entries[0].peer_code==5&&capture_ws->draft->groups.entries[0].peer==1&&!space.refs);
  native_regs[1]=3;
  boot_ui_trace_publish();boot_ui_trace_snapshot(8);for(unsigned row=0;row<BT_ROWS;++row)puts(boot_ui_trace_rows[row]);assert(strstr(boot_ui_trace_rows[0],"MAIN B p57")&&strstr(boot_ui_trace_rows[2],"B FP01")&&strstr(boot_ui_trace_rows[5],"B FP25"));
- space.fail=true;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(draft.entries[0].peer_code==4&&!space.refs);
- native_regs[3]=0;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(draft.entries[0].peer_code==2&&!space.refs);
- native_regs[3]=0x1234;task.itk_space=NULL;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(draft.entries[0].peer_code==3);
+ space.fail=true;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(capture_ws->draft->groups.entries[0].peer_code==4&&!space.refs);
+ native_regs[3]=0;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(capture_ws->draft->groups.entries[0].peer_code==2&&!space.refs);
+ native_regs[3]=0x1234;task.itk_space=NULL;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(capture_ws->draft->groups.entries[0].peer_code==3);
  setup(1);boot_ui_trace_begin();boot_ui_trace_task(&task,1,97,"chronod",0);boot_ui_trace_publish();boot_ui_trace_snapshot(8);assert(strstr(boot_ui_trace_rows[0],"MAIN C p97"));
  setup(2);boot_ui_trace_begin();boot_ui_trace_task(&task,1,140,"configd",0x1000);boot_ui_trace_task(&task,2,110,"nehelper",0x1000);boot_ui_trace_task(&task,3,122,"profiled",0x1000);boot_ui_trace_task(&task,4,27,"SpringBoard",0x1000);boot_ui_trace_task(&task,5,99,"ignored",0);
- assert(draft_pid[2]==122&&draft_pid[3]==27&&draft.threads==8);boot_ui_trace_publish();boot_ui_trace_snapshot(0);
+ assert(capture_ws->draft->pid[2]==122&&capture_ws->draft->pid[3]==27&&capture_ws->draft->groups.threads==8);boot_ui_trace_publish();boot_ui_trace_snapshot(0);
  assert(strstr(boot_ui_trace_label,"T=p122 U=p27")&&boot_ui_trace_pages==3);
  boot_ui_trace_snapshot(8*(boot_ui_trace_pages-1));assert(strstr(boot_ui_trace_rows[0],"MAIN T p122")&&strstr(boot_ui_trace_rows[7],"MAIN U p27"));
  boot_ui_trace_snapshot(8*(boot_ui_trace_pages-2));assert(strstr(boot_ui_trace_rows[0],"MAIN B p140")&&strstr(boot_ui_trace_rows[7],"MAIN S p110"));
  {struct {char rows[12][120];char guard[16];} live;memset(&live,'Z',sizeof(live));unsigned got=boot_ui_trace_role_rows(1,live.rows,12,1);
   for(unsigned i=0;i<got;++i){assert(strlen(live.rows[i])<120);puts(live.rows[i]);}for(unsigned i=0;i<16;++i)assert(live.guard[i]=='Z');
-  assert(got==6&&strstr(live.rows[0],"STKS p110")&&strstr(live.rows[1],"STKS trap=")&&strstr(live.rows[2],"STKS 01")&&strstr(live.rows[4],"STKS 17")&&strstr(live.rows[5],"STKS#1 x2 p-1"));
+  assert(got==7&&strstr(live.rows[0],"STKS p110")&&strstr(live.rows[1],"STKS trap=")&&strstr(live.rows[2],"STKS 01")&&strstr(live.rows[4],"STKS 17")&&strstr(live.rows[5],"STKS kern st=")&&strstr(live.rows[6],"STKS#1 x2 p-1"));
   assert(boot_ui_trace_role_rows(1,live.rows,5,1)==0&&!trace_lock);trace_lock=1;assert(boot_ui_trace_role_rows(1,live.rows,12,1)==0&&boot_ui_trace_role_peer(1)==-1);trace_lock=0;
   got=boot_ui_trace_role_rows(3,live.rows,12,0);for(unsigned i=0;i<got;++i)puts(live.rows[i]);
   assert(got==2&&strstr(live.rows[0],"STKU SpringBoard p27 cache+1000")&&strstr(live.rows[1],"STKU#1 x2")&&boot_ui_trace_role_peer(3)==0&&!trace_lock);}
  struct {char row[60];char guard[16];} bounded;memset(&bounded,'Z',sizeof(bounded));struct bt_entry maximum={.role='S',.index=64,.count=64,.pc=(UINT64_C(1)<<39)-1,.lr=(UINT64_C(1)<<39)-1,.error=3};for(unsigned i=0;i<8;++i)maximum.frames[i]=maximum.pc;bt_format(&maximum,0,bounded.row);assert(strlen(bounded.row)<60);for(unsigned i=0;i<16;++i)assert(bounded.guard[i]=='Z');
- setup(65);boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(draft.threads==64&&draft_omitted==1&&!map.refs);
- setup(3);task.busy=true;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(draft_busy==1&&!draft.threads);task.busy=false;
- threads[0].sched_lock=true;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(draft_busy==1&&draft.threads==2&&threads[0].sched_lock&&interrupts);
- setup(1);map.fail=1;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(draft.read_failures==1&&draft.entries[0].error==1&&!map.refs);
- map.fail=0;map.fp[1]=map.fp[0];boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(draft.entries[0].error==3&&!map.refs);
+ setup(65);boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(capture_ws->draft->groups.threads==64&&capture_ws->draft->omitted==1&&!map.refs);
+ setup(3);task.busy=true;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(capture_ws->draft->busy==1&&!capture_ws->draft->groups.threads);task.busy=false;
+ threads[0].sched_lock=true;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(capture_ws->draft->busy==1&&capture_ws->draft->groups.threads==2&&threads[0].sched_lock&&interrupts);
+ setup(1);map.fail=1;boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(capture_ws->draft->groups.read_failures==1&&capture_ws->draft->groups.entries[0].error==1&&!map.refs);
+ map.fail=0;map.fp[1]=map.fp[0];boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);assert(capture_ws->draft->groups.entries[0].error==3&&!map.refs);
  struct bt_groups groups={0};for(unsigned i=0;i<128;++i){struct bt_entry e=maximum;e.pc=i;e.index=i%64+1;bt_add(&groups,&e);}char rows[BT_ROWS][120];bt_rows(&groups,8,rows);assert(strstr(rows[0],"S49x1"));
  setup(1);boot_ui_trace_begin();boot_ui_trace_task(&task,1,57,"backboardd",0);boot_ui_trace_publish();boot_ui_trace_snapshot(0);char before[sizeof(boot_ui_trace_rows)];memcpy(before,boot_ui_trace_rows,sizeof(before));
  assert(!pthread_mutex_lock(&gate));hold=true;entered=false;assert(!pthread_mutex_unlock(&gate));pthread_t worker;assert(!pthread_create(&worker,NULL,capture_worker,NULL));
@@ -152,6 +169,8 @@ int main(void){
   bt_kernel_stack(&t,frames);assert(!memcmp(frames,empty,sizeof(frames)));
   t.machine.kstackptr=&fake_stack.state;fake_stack.state.machine.ss.fp=UINT64_MAX-15;
   bt_kernel_stack(&t,frames);assert(frames[0]==fake_stack.state.machine.ss.lr && !frames[1]);}
+ assert(workspace_attempts==2);
+ free(capture_ws);
  puts("PASS: actual UI capture/formatter; lossless address tokens, distinct tasks, grouping, 64-thread cap, VM/IPC reads outside task locks, map/space/port reference/lock/IRQ restoration, main32/image/peer/lookup failures, invalid chains, copy failure, pages and blocked-reader isolation");
 }
 '''

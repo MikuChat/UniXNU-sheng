@@ -11,11 +11,14 @@ on:
       - 'package/ShengSleep.cpp'
       - 'package/BootDiagExport.c'
       - 'package/BootLog.c'
+      - 'package/BootUiTraceProbe.c'
       - 'package/LegacyDisplayProbe.cpp'
+      - 'drivers/QcomIris/kernel/IrisMedia.cpp'
       - 'scripts/build-gop-legacy-display-27.py'
       - 'scripts/policies/ipados-27.0.1-24A446/prelink-regression.json'
       - 'patches/sheng-ramblock-reclaim-platform.patch'
       - 'patches/sheng-adreno-pager-close-platform.patch'
+      - 'patches/sheng-ipados-prelink-diagnostics.patch'
       - 'patches/xnu-12377/sheng-startup-failure-log.patch'
       - 'board.toml'
       - 'configs/sheng_ipados27_defconfig'
@@ -102,6 +105,8 @@ jobs:
         run: git -C UniXNU/drivers/RamBlock apply ../../../device/patches/sheng-ramblock-reclaim-platform.patch
       - name: Scope the Adreno pager close hook to macOS
         run: git -C UniXNU/drivers/Adreno740 apply ../../../device/patches/sheng-adreno-pager-close-platform.patch
+      - name: Add segment sizes and ranges to prelink diagnostics
+        run: git -C UniXNU/kits/XnuPrelink apply ../../../device/patches/sheng-ipados-prelink-diagnostics.patch
       - name: Apply validated sheng RAM and SEC fixes
         run: |
           git -C uefi-sheng apply --check ../device/patches/sheng-cn-memory-base.patch
