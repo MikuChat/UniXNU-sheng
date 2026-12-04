@@ -1,0 +1,26 @@
+diff --git a/NativeAdrenoPublish.cpp b/NativeAdrenoPublish.cpp
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -443,7 +443,9 @@
+  * reports the pager's close (iokit_physical_descriptor_close_notify), the view's reference goes only then, when no map entry, memory
+  * entry or copy refers to that VM object any more, and the pages return to the pool. Without that report the pool does not reuse
+  * the pages of a grant that had a view unless the board set gpu-pool=2 (NativeAdrenoPool.h). */
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ extern "C" kern_return_t iokit_physical_descriptor_close_notify(IOMemoryDescriptor *,void (*)(void *),void *) __attribute__((weak_import));
++#endif
+ class NativeAdrenoPoolView : public IOGeneralMemoryDescriptor {
+     OSDeclareDefaultStructors(NativeAdrenoPoolView)
+     NativeAdrenoPoolGrant *grant_=nullptr;
+@@ -468,10 +470,12 @@
+     IODeleteData(ranges,IOAddressRange,grant->count);
+     if(view) {
+         NativeAdrenoPoolRetain(grant);
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+         /* Before anything can map the view: from here on the reference belongs to the kernel's report, which comes exactly once. */
+         const bool hook=&iokit_physical_descriptor_close_notify!=nullptr;
+         native_adreno_pool_views[4]=hook?1:0;
+         view->tracked_=hook && iokit_physical_descriptor_close_notify(view,NativeAdrenoPoolViewClosed,grant)==KERN_SUCCESS;
++#endif
+         NativeAdrenoPoolNoteView(grant,view->tracked_);   /* a client can map the pages from here on */
+         view->grant_=grant;
+     }
