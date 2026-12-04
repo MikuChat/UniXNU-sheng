@@ -9,6 +9,12 @@ on:
       - 'scripts/package-sheng-cn-boot.py'
       - 'package/KeyboardProbe.cpp'
       - 'package/ShengSleep.cpp'
+      - 'package/BootDiagExport.c'
+      - 'package/BootLog.c'
+      - 'package/LegacyDisplayProbe.cpp'
+      - 'scripts/build-gop-legacy-display-27.py'
+      - 'scripts/policies/ipados-27.0.1-24A446/prelink-regression.json'
+      - 'patches/sheng-ramblock-reclaim-platform.patch'
       - 'patches/xnu-12377/sheng-startup-failure-log.patch'
       - 'board.toml'
   workflow_dispatch:
@@ -90,6 +96,8 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
           xcrun --sdk iphoneos --show-sdk-version
+      - name: Scope RamBlock loader-memory reclamation to macOS
+        run: git -C UniXNU/drivers/RamBlock apply ../../../device/patches/sheng-ramblock-reclaim-platform.patch
       - name: Apply validated sheng RAM and SEC fixes
         run: |
           git -C uefi-sheng apply --check ../device/patches/sheng-cn-memory-base.patch

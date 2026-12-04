@@ -1,0 +1,26 @@
+diff --git a/NativeRamBlock.cpp b/NativeRamBlock.cpp
+--- a/NativeRamBlock.cpp
++++ b/NativeRamBlock.cpp
+@@ -24,7 +24,9 @@
+ extern "C" {
+ extern unsigned long gPhysBase, gPhysSize;
+-// The kernel's release of loader memory (payload-addon-release.patch); absent in a kernel without it.
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++// The macOS kernel can release loader memory (payload-addon-release.patch).
+ bool ml_static_mfree_prepare(vm_offset_t, vm_size_t) __attribute__((weak_import));
+ void IODTFreeLoaderInfo(const char *, void *, int);
++#endif
+ int native_ram_block_volume_device(const char *, dev_t *, char *, size_t);
+ volatile uint32_t native_ram_block_ready = 0;
+@@ -406,4 +408,5 @@
+   SHA256_Final(seedHash, &context);
+   }
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+   // A packed seed was copied page by page into this disk's own memory and hashed from there: nothing reads the loader's
+   // copy again. With boot-payload-release=1 its whole pages go back to the VM the way XNU returns loader memory, and the
+@@ -415,4 +418,5 @@
+     native_ram_block_seed_released = static_cast<uint32_t>(bytes >> 12);
+   }
++#endif
+   memcpy(native_ram_block_seed_sha256,seedHash,32);
+   native_ram_block_bytes = logical;

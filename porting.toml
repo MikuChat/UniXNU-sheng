@@ -121,6 +121,11 @@ revision = "f08e5c5e1449ecc0730a335e66978c52732f451b"
 command = "gh workflow run macos-lab.yml --ref fix/ci-cache-publish-after-build --field core_ref=0000000000000000000000000000000000000000 --field root_storage=false"
 result = "The deliberate unavailable-core workflow run was accepted and failed during checkout. Build-input and kernel-record cache saves both reported skipped under the successful-image publication condition."
 
+[[area.evidence]]
+kind = "source"
+reference = ".github/workflows/ipados-27-lab.yml"
+result = "The macos-26 build keeps the pinned core and component revisions. The workflow guards macOS loader reclamation before building the iPadOS kernel and accepts pushes to its affected sources and prelink policy."
+
 [[area]]
 id = "firmware"
 status = "implemented"
@@ -303,6 +308,11 @@ revision = "5d8fedb97a1834db292fdc8f2b09b95c2c9fdb2e"
 command = "configured macOS kernel build, production ABI audits and existing diagnostic host checks"
 result = "Storage startup exposes policy, APFS, class-registration, UFS, Data and log-writer checkpoints. The source compiled with the configured kernel records and the complete macOS kernel prelink passed."
 
+[[area.evidence]]
+kind = "source"
+reference = "scripts/policies/ipados-27.0.1-24A446/prelink-regression.json"
+result = "The 24A446 policy retains the Apple kernelcache digest and original bindings. It includes exactly one known reference each at 0xfffffe000aec5fac in AppleUSBXHCI and IOPCIFamily for the full USB prelink closure, as recorded in UniXNU-sheng PR #141."
+
 [[area]]
 id = "display"
 status = "implemented"
@@ -355,6 +365,11 @@ reference = "reports/macos-sleep-wake.md"
 revision = "5d8fedb97a1834db292fdc8f2b09b95c2c9fdb2e"
 command = "existing sleep, input, backlight, WN8030, previous-log and target XNU compile checks"
 result = "The wake backlight waits for two presented frames with a 1500 ms bound, or 600 ms when frame counts are unavailable. The existing readiness host checks and target backlight compilation passed."
+
+[[area.evidence]]
+kind = "source"
+reference = "scripts/build-gop-legacy-display-27.py"
+result = "The board swap-rejection log uses request offsets generated from the same 24A446 or 26C5035r ABI fixture as NativeLegacyDisplay. The iPadOS 17 builder still uses its own offsets."
 
 [[area]]
 id = "input"
@@ -534,6 +549,11 @@ reference = "reports/macos-sleep-wake.md"
 revision = "5d8fedb97a1834db292fdc8f2b09b95c2c9fdb2e"
 command = "existing sleep, input, backlight, WN8030, previous-log and target XNU compile checks"
 result = "Cover pointer reports use their arrival timestamps; a gap above 60 ms resets contact tracking and pending motion. Immutable cover metadata remains in read-only data. Existing macOS keyboard HID and pinned WN8030 firmware-command checks passed."
+
+[[area.evidence]]
+kind = "source"
+reference = "scripts/build-gop-legacy-display-27.py"
+result = "The 27-series build applies the request-layout header just to LegacyDisplayProbe. Its keyboard objects still build with the original IOHID headers and arguments."
 
 [[area]]
 id = "gpu"
@@ -802,6 +822,11 @@ reference = "reports/macos-wifi-wake.md"
 revision = "c8f9e6b939c84aa6517aca8f740435fe3d98d846"
 command = "Existing driver lifecycle, cfg80211, supplicant, board scan, association and sleep checks"
 result = "Driver and board host checks passed with ASan/UBSan, including scan channels, sleep-aware ages, current scan-result timestamps and association events. The exported ABI check preserves all 24 functions. The complete macOS kernel built and prelinked successfully."
+
+[[area.evidence]]
+kind = "source"
+reference = "package/LegacyDisplayProbe.cpp"
+result = "The iPadOS late probe retains the sheng USB startup call. It does not reference the macOS Ethernet and SoftwareAES startup functions."
 
 [[area]]
 id = "network"
@@ -1230,6 +1255,11 @@ revision = "c8f9e6b939c84aa6517aca8f740435fe3d98d846"
 command = "Existing driver lifecycle, cfg80211, supplicant, board scan, association and sleep checks"
 result = "Driver and board host checks passed with ASan/UBSan, including scan channels, sleep-aware ages, current scan-result timestamps and association events. The exported ABI check preserves all 24 functions. The complete macOS kernel built and prelinked successfully."
 
+[[area.evidence]]
+kind = "source"
+reference = "patches/sheng-ramblock-reclaim-platform.patch"
+result = "The packed seed remains readable on iPadOS. RamBlock only calls the loader-page reclamation helper on macOS, whose XNU profile provides it."
+
 [[area]]
 id = "diagnostics"
 status = "implemented"
@@ -1401,6 +1431,11 @@ reference = "scripts/check-fairplay-diag-export-host.py"
 command = "python3 -I scripts/check-fairplay-diag-export-host.py && python3 -I scripts/check-boot-watchdog-policy.py"
 revision = "86d3c7d1b25986e8e6d08e0c700c350e5fabd8c3"
 result = "PASS: FairPlayDiagExport.h formatting and truncation bounds under ASan and UBSan and the macOS PE_builtin_boot_args vmm-hide policy; PASS: the watchdog policy initializer."
+
+[[area.evidence]]
+kind = "source"
+reference = "package/BootDiagExport.c"
+result = "The FairPlay selector and VMM telemetry sysctl compiles on macOS with its providers. The iPadOS kernel retains boot log export and no longer imports these macOS counters."
 
 [[area]]
 id = "arm64e-os"
