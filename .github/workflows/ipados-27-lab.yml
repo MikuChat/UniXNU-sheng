@@ -18,6 +18,7 @@ on:
       - 'patches/sheng-adreno-pager-close-platform.patch'
       - 'patches/xnu-12377/sheng-startup-failure-log.patch'
       - 'board.toml'
+      - 'configs/sheng_ipados27_defconfig'
   workflow_dispatch:
 
 permissions:
