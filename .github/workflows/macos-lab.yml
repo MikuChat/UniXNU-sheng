@@ -5,6 +5,7 @@ on:
     branches: [experiments/macos-only-20261202]
     paths:
       - '.github/workflows/macos-lab.yml'
+      - 'board.toml'
       - 'scripts/sheng-cn-stage6.S'
       - 'scripts/package-sheng-cn-boot.py'
   workflow_dispatch:
