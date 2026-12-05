@@ -67,6 +67,7 @@ LEGACY_MACOS_FAMILY = {
     'setColorRemapMode': ('set_color_remap_mode', 'IOReturn setColorRemapMode(uint32_t)'),
     'getColorRemapMode': ('get_color_remap_mode', 'IOReturn getColorRemapMode(uint32_t *)'),
     'swapSetColorMatrix': ('swap_set_color_matrix', 'IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t)'),
+    'finfoSupportIOSharedQueue': ('finfo_support_io_shared_queue', 'bool finfoSupportIOSharedQueue()'),
 }
 
 
@@ -333,6 +334,7 @@ def legacy_fixture(kc, oracle, reference, build):
                '_native_legacy_vsync_notify': (entry, '__ZN25IOMobileFramebufferLegacy26swap_notify_dispatch_gatedEyyy'),
                '_native_legacy_set_refresh_properties': (entry, '__ZN25IOMobileFramebufferLegacy27setDisplayRefreshPropertiesEv'),
                '_native_legacy_swap_info_dispatch': (entry, '__ZN25IOMobileFramebufferLegacy31swap_info_notify_dispatch_gatedEPNS_12SwapInfoBlobE'),
+               '_native_legacy_relbufinfo_notify_dispatch': (entry, '__ZN25IOMobileFramebufferLegacy26relbufinfo_notify_dispatchEjyy'),
                # The display's timing and color elements (macOS reads its modes from them): IOAVFamily's constructors.
                '_native_legacy_ioav_timing': ('com.apple.iokit.IOAVFamily', IOAV_TIMING),
                '_native_legacy_ioav_timing_colors': ('com.apple.iokit.IOAVFamily', IOAV_TIMING_COLORS),
