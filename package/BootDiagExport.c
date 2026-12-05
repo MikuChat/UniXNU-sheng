@@ -36,6 +36,9 @@ static int unixnu_prev_log SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_prev_log, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_prev_log, "S",
             "The previous run's UFS log, copied before this run's log writer started");
 
+// macOS only: SoftwareAES and the vmm-present process filter exist in the macOS kernel alone. On iPadOS 27 the kernel link has
+// no definition for these weak imports and stops on them as undefined symbols (package run 47464717584).
+#if XNU_TARGET_OS_OSX
 // Read-only telemetry for SoftwareAES hardware-key selectors and per-process hv_vmm_present filtering.
 // Read with `sysctl -n kern.unixnu_fairplay_diag`.
 #include "FairPlayDiagExport.h"
@@ -62,6 +65,7 @@ static int unixnu_fairplay_diag SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_fairplay_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_fairplay_diag, "A",
             "SoftwareAES selector counters and vmm-hide telemetry");
+#endif /* XNU_TARGET_OS_OSX */
 
 // The cached CPU sampler is independent of diagnostic export; reading never polls hardware or starts the governor.
 #include "CpuFreqSnapshot.h"

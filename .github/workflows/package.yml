@@ -43,7 +43,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: 47657585ad2b357de7d544e7bd94057d0cef6c13 # merged UniXNU #332 GPU/memory/display fixes and docs
+          ref: f383c9fad229bee0e9b2161fd05c6eaf78bc858e # UniXNU main on 2026-12-04; the merged sheng sources need its GopFramebuffer (native_legacy_last_display_wait)
           path: UniXNU
           submodules: recursive
       - uses: actions/checkout@v4
