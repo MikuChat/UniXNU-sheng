@@ -18,7 +18,7 @@ on:
         type: boolean
         default: false
       data_seed_url:
-        description: "Optional original data.dbr URL for an existing installation; otherwise use the saved cache"
+        description: "Optional original data.dbr URL (raw bytes or base64 text) for an existing installation; otherwise use the saved cache"
         type: string
       data_seed_sha256:
         description: "Required SHA-256 when data_seed_url is supplied"
@@ -113,6 +113,13 @@ jobs:
                   raise SystemExit('A seed URL requires HTTPS and its SHA-256')
               with urllib.request.urlopen(url, timeout=120) as source:
                   data = source.read(64 * 1024 * 1024 + 1)
+              if hashlib.sha256(data).hexdigest() != digest:
+                  # A text host (a secret gist) carries the seed as base64; the SHA-256 is that of the decoded seed.
+                  import base64, binascii
+                  try:
+                      data = base64.b64decode(b''.join(data.split()), validate=True)
+                  except (binascii.Error, ValueError):
+                      pass
               if len(data) > 64 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
                   raise SystemExit('Seed size or SHA-256 mismatch')
               if path.exists() and path.read_bytes() != data:
