@@ -198,6 +198,26 @@ jobs:
           else:
               print('UniXNU translator patch list changed; no extra patch')
           PY
+      - name: outlined tail calls in the PAC rewrite
+        # UniXNU c5e49246's scripts/rust-pac-rewrite.py accepts a br at the end of a machine-outlined function as a tail call only through
+        # x0..x17. The iPadOS 27 bridge from translator 87a869f7 has br x23 in _OUTLINED_FUNCTION_38, and the plugin build stopped
+        # (FAIL-CLOSED: unclassified br, package run 47469133301). LLVM's outliner takes no terminator with successors (no jump table),
+        # so a br there is always a tail call; the register only has to come from the caller: x0..x28 except the reserved x18.
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('UniXNU/scripts/rust-pac-rewrite.py')
+          s = p.read_text()
+          old = "if 'OUTLINED_FUNCTION_' in sym_name and 0 <= tracked <= 17:"
+          new = "if 'OUTLINED_FUNCTION_' in sym_name and 0 <= tracked <= 28 and tracked != 18:"
+          if new in s:
+              print('PAC rewrite: outlined tail calls already cover x0..x28')
+          elif s.count(old) == 1:
+              p.write_text(s.replace(old, new))
+              print('PAC rewrite: outlined tail calls through x0..x28 (not x18)')
+          else:
+              raise SystemExit('UniXNU rust-pac-rewrite.py changed; review the outlined tail-call rule')
+          PY
       - name: prelink reviewed identities
         # XnuPrelink loads every fixtures/fileset-*-symbols.json pinned to the kernelcache. The sheng file names
         # ml_at_interrupt_context (24A446 0xfffffe000aec5fac, called by AppleUSBXHCI and IOPCIFamily), which reference order
