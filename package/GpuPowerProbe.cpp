@@ -1373,8 +1373,10 @@ void publishAndWrapperTest(bool rounds) {
              memStatus, opened, closed, gpuFsr());
     setRow(5, rounds ? row : "P published (rounds skipped)");
 }
-// gpu-metal=1 publishes the Adreno accelerator for the original Metal discovery (the plugin bundle itself arrives through the
-// boot-time addon mount, gpu-addon=1, and the trust cache). gpu-selftest=1 runs the kernel-driven user-client tests that
+// gpu-metal=1 publishes the Adreno accelerator for the original Metal discovery with AdrenoMetal (NativeAdrenoMetal.bundle) as its
+// plugin, gpu-metal=2 with the standalone NativeMetal bundle (NativeAdrenoMetalV2.bundle, scripts/build-native-metal-ios27.py), as
+// sheng-gpu-metal does on uke (Allenwdk/UniXNU-uke package/GpuPowerProbe.cpp). Both bundles arrive through the boot-time addon
+// mount, gpu-addon=1, and the trust cache. gpu-selftest=1 runs the kernel-driven user-client tests that
 // int-024..031 already qualified, which frees the diagnostic rows for the plugin's own result.
 unsigned bootArg(const char *name, unsigned fallback) {
     unsigned value = fallback;
@@ -1384,7 +1386,7 @@ unsigned bootArg(const char *name, unsigned fallback) {
 volatile uint32_t gMetalStage = 0, gMetalRegistered = 0;
 volatile int gMetalKext = -99, gMetalStatus = 0;
 // Stages: 1 kext load attempted, 2 parent metaclass found, 3 own class registered, 4 object created and initialised, 5 published.
-void publishMetal() {
+void publishMetal(unsigned frontend) {
     gMetalStage = 1;
     if (!native_adreno_accelerator_static_init || !native_adreno_accelerator_allocate || !native_adreno_accelerator_instance_size) {
         gMetalStatus = kIOReturnUnsupported;
@@ -1417,12 +1419,23 @@ void publishMetal() {
     if (!accelerator->init()) {accelerator->release(); gMetalStatus = kIOReturnError; return;}
     // The two keys the original _MTLRegisterDevices helper reads. The plugin name is ours: the bundle exists only through the
     // addon mount, and no Apple device identity (gpu,t8011 and the like) is claimed.
-    accelerator->setProperty("MetalPluginName", "NativeAdrenoMetal");
+    const bool nativeMetal = frontend == 2;
+    accelerator->setProperty("MetalPluginName", nativeMetal ? "NativeAdrenoMetalV2" : "NativeAdrenoMetal");
     // Every process that opens this accelerator gets it in place of the sandbox verdict ("*", patches/xnu/zzw-native-adreno-sandbox-grant.patch):
     // the original profiles name no class of this driver, and any Metal client (the wallpaper's poster extensions, widgets, icons) runs the plugin.
     accelerator->setProperty("NativeSandboxGrantProcess", "*");
-    accelerator->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
+    accelerator->setProperty("MetalPluginClassName", nativeMetal ? "NativeAdrenoMetalV2Device" : "NativeAdrenoMetalDevice");
     accelerator->setProperty("IOGLBundleName", "AppleMetalOpenGLRenderer");
+#if !(defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX)
+    // 24A446 libGFXShared reads these from each IOAcceleratorES before it adds an OpenGL ES renderer; the system's Metal renderer
+    // then runs on the plugin's MTLDevice (Allenwdk/UniXNU-uke package/UkeGlesDiscovery.h). NativeMetal implements the GLES
+    // entry points it needs (NativeMetal PR #67); AdrenoMetal keeps its present discovery.
+    if (nativeMetal && !(accelerator->setProperty("IOGLESBundleName", "AppleMetalGLRenderer") &&
+                         accelerator->setProperty("IOGLESMetalBundleName", "AppleMetalGLRenderer") &&
+                         accelerator->setProperty("IOGLESDefaultUseMetal", true))) {
+        accelerator->release(); gMetalStatus = kIOReturnNoMemory; return;
+    }
+#endif
     gMetalStage = 4;
     IOService *attachParent = native_adreno_published_service ? native_adreno_published_service() : nullptr;
     if (!attachParent) attachParent = IOService::getPlatform();
@@ -1814,7 +1827,8 @@ void gpuStart() {
         setRow(5, "P start");
         if (native_adreno_set_restart) native_adreno_set_restart(gpuRestart, nullptr);
         publishAndWrapperTest(selftest);
-        if (bootArg("gpu-metal", 0) == 1) publishMetal();
+        const unsigned metalFrontend = bootArg("gpu-metal", 0);
+        if (metalFrontend == 1 || metalFrontend == 2) publishMetal(metalFrontend);
         if (bootArg("gpu-dcvs", 0)) startGpuDcvs();
     }
 }

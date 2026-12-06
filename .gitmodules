@@ -19,3 +19,7 @@
 [submodule "drivers/QcomDwc3"]
 	path = drivers/QcomDwc3
 	url = https://github.com/UniXNU/QcomDwc3.git
+[submodule "drivers/NativeMetal"]
+	path = drivers/NativeMetal
+	url = https://github.com/Allenwdk/NativeMetal.git
+	branch = uke/a735-integration

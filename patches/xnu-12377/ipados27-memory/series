@@ -1,5 +1,7 @@
 # iPadOS 27 (24A446) only, after the device series: the larger memory window of the macOS 27.3 kernel on the same xnu-12377.121.6.
-# Copied unchanged from UniXNU 4765758 profiles/os/macos-27.3-26C5035r/patches/xnu-12377 (the macOS series applies them itself,
-# so they stay out of the shared device series). Both apply on the full iPadOS 27 series (101 patches).
+# Copied unchanged from UniXNU f383c9fa profiles/os/macos-27.3-26C5035r/patches/xnu-12377 (the macOS series applies them itself,
+# so they stay out of the shared device series). f383c9fa's outside adoption takes up to 64 ranges (the ADT asks for 64), checks
+# each range against the DRAM size, and claims only a fault at its one probe load.
 window-memory-excluded-ranges.patch
+memwired-booter-size-accounting.patch
 window-outside-memory-adoption.patch
