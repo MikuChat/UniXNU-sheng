@@ -103,14 +103,17 @@ boundary=out/'RustPacBoundary.o'
 run('xcrun','clang',*common,'-std=c11','-c',objc/'RustPacBoundary.c','-o',boundary)
 bundle=out/'NativeAdrenoMetalV2.bundle'
 exe=bundle/'Contents/MacOS/NativeAdrenoMetalV2'
-exe.parent.mkdir(parents=True)
+# Clang can emit a dSYM next to its link output. Keep it outside the installed bundle.
+linked_exe = out / exe.name
 linkmap=out/'NativeAdrenoMetalV2.map'
 run('xcrun','clang++',*common,'-std=c++20','-fobjc-arc','-Wno-deprecated-declarations','-bundle',
     *inc,'-I',air/'include',objc/'NativeAdrenoMetalV2.mm',*objs,pac,boundary,*libs,
     '-Wl,-dead_strip','-Wl,-map,'+str(linkmap),'-F',sdk+'/System/Library/PrivateFrameworks',
-    '-framework','Foundation','-framework','Metal','-framework','IOSurface','-framework','IOGPU','-framework','IOKit','-lz','-lobjc','-o',exe)
-run(sys.executable,core/'scripts/rust-pac-rewrite.py',exe,linkmap,pac.name)
-run('strip','-x',exe)
+    '-framework','Foundation','-framework','Metal','-framework','IOSurface','-framework','IOGPU','-framework','IOKit','-lz','-lobjc','-o',linked_exe)
+run(sys.executable,core/'scripts/rust-pac-rewrite.py',linked_exe,linkmap,pac.name)
+run('strip','-x',linked_exe)
+exe.parent.mkdir(parents=True)
+linked_exe.rename(exe)
 hdr=struct.unpack('<8I',exe.read_bytes()[:32])
 assert hdr[0]==0xfeedfacf and hdr[1]==0x0100000c and hdr[2]&0xffffff==2 and hdr[3]==8, hdr
 deps=capture('otool','-L',exe)
@@ -134,6 +137,8 @@ entries = []
 for path in sorted(bundle.rglob('*')):
     if path.is_symlink():
         raise SystemExit(f'Unexpected symlink in signed NativeMetal bundle: {path}')
+    if path.suffix == '.dSYM':
+        raise SystemExit(f'Unexpected debug symbols in signed NativeMetal bundle: {path}')
     if path.is_file():
         mode = 0o755 if path == exe else 0o644
         entries.append((prefix + path.relative_to(bundle).as_posix(), mode, path.read_bytes()))

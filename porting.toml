@@ -561,7 +561,7 @@ next_action = ["Qualify concurrent Metal clients, repeated preemption, rendered 
 [[area.evidence]]
 kind = "source"
 reference = "scripts/build-native-metal-r16.py"
-result = "The R16 FFI and Rust standard library target arm64e-apple-darwin. The builder checks the archive architecture before linking and applies the core PAC rewrite before signing."
+result = "The R16 FFI and Rust standard library target arm64e-apple-darwin. The builder checks the archive architecture, applies the core PAC rewrite and stages the stripped executable in the bundle for signing. Xcode debug symbols stay outside the bundle and boot addon."
 
 [[area.evidence]]
 kind = "host"
