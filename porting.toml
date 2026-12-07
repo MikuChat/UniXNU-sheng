@@ -27,7 +27,7 @@ result = "Implementation and configuration described in this section"
 [[area.evidence]]
 kind = "source"
 reference = ".github/workflows/macos-lab.yml"
-result = "The macOS R16 workflow installs Rust 1.98.0 with rust-src for the arm64e NativeMetal archive."
+result = "The macOS update pins the official UniXNU, NativeMetal and sheng UEFI revisions. The workflow uses Rust 1.98.0 with rust-src for the arm64e addon."
 
 
 [[area.evidence]]
@@ -140,6 +140,11 @@ limits = ["Boot-image assembly requires the selected firmware DTB and proprietar
 next_action = ["Capture firmware revision and memory reservations with the next image verification."]
 
 [[area.evidence]]
+kind = "source"
+reference = "patches/sheng-cn-memory-base.patch"
+result = "The China ABL build uses sheng UEFI e0dcc114 and its dynamic memory map and reserved-region reclaim. The local firmware overlay keeps the modified 24 GiB board's high-memory bounds and exclusions."
+
+[[area.evidence]]
 kind = "device"
 reference = "https://github.com/rponeawa/UniXNU-sheng/blob/9dc8a4143932caaade50c02cfe1323b5f9fa1965/reports/sheng-early-watchdog.json"
 command = "python3 scripts/prepare-sheng-watchdog-probe.py known-boot.img watchdog-probe.img --uefi ../uefi-sheng --fd SILICIUM_UEFI.fd --dtb sheng.dtb; fastboot -s SERIAL boot watchdog-probe.img"
@@ -217,6 +222,11 @@ next_action = ["Record the firmware memory map and each DMA consumer when changi
 
 [[area.evidence]]
 kind = "source"
+reference = "scripts/apply-12g-ram-patches.py"
+result = "The macOS update retains the 24 GiB board's DarwinBoot and XNU handoff adaptation with the current official UEFI memory map. Firmware tests check the patched map before build."
+
+[[area.evidence]]
+kind = "source"
 reference = "dts/sheng.dts"
 result = "Implementation and configuration described in this section"
 
@@ -249,7 +259,7 @@ result = "Implementation and configuration described in this section"
 [[area.evidence]]
 kind = "source"
 reference = ".github/workflows/macos-lab.yml"
-result = "The macOS R16 workflow restores the preserved Data seed and packages the 128 GB userdata root after building the arm64e NativeMetal addon."
+result = "The macOS update validates a byte-identical installed root image, the 128 GB userdata geometry, the existing 85 GiB Data volume UUID and its original seed before publishing the boot update."
 
 [[area.evidence]]
 kind = "host"
@@ -561,7 +571,7 @@ next_action = ["Qualify concurrent Metal clients, repeated preemption, rendered 
 [[area.evidence]]
 kind = "source"
 reference = "scripts/build-native-metal-r16.py"
-result = "The R16 FFI and Rust standard library target arm64e-apple-darwin. The builder checks the archive architecture, applies the core PAC rewrite and stages the stripped executable in the bundle for signing. Xcode debug symbols stay outside the bundle and boot addon."
+result = "The current official NativeMetal source f884d7ea uses an arm64e-apple-darwin Rust FFI and standard library. The builder checks the archive, applies the core PAC rewrite and stages the stripped executable for signing. Xcode debug symbols stay outside the boot addon."
 
 [[area.evidence]]
 kind = "host"
@@ -1033,7 +1043,7 @@ next_action = ["Attach artifact paths and exact source revisions to the next ima
 [[area.evidence]]
 kind = "source"
 reference = ".github/workflows/macos-lab.yml"
-result = "The macOS R16 job requires the signed arm64e NativeMetal addon for China ABL boot and userdata root assembly."
+result = "The macOS update assembles the signed arm64e NativeMetal addon and China ABL boot image. Publication pairs the boot image with the verified compatibility record for the installed root and Data volume."
 
 [[area.evidence]]
 kind = "source"

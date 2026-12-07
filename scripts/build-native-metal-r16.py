@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the pinned NativeMetal R16 arm64e bundle and boot addon.
+"""Build the pinned NativeMetal arm64e bundle and boot addon.
 
 Compile the native frontend, PM4, the direct AIR/NIR/IR3 compiler and Rust FFI.
 Link static Mesa compiler archives and Apple system libraries.
@@ -16,8 +16,8 @@ import struct
 import subprocess
 import sys
 
-NATIVE_METAL_REVISION = 'b17c4b77bed15a6de105e2e8712ad1bd095e19e8'
-CORE_REVISION = '0b0265cd6292c813ed714460579666ffc07574df'
+NATIVE_METAL_REVISION = 'f884d7ea60213e366d6b3da4d3427ac151b41ad2'
+CORE_REVISION = 'f383c9fad229bee0e9b2161fd05c6eaf78bc858e'
 MESA_REVISION = '85fda3b36405bcaea8bffc64aa4f2651dc90770d'
 
 p=argparse.ArgumentParser(description=__doc__)
@@ -170,4 +170,4 @@ record = {
     'linked_dylibs': deps.splitlines()[1:],
 }
 (out / 'native-metal-r16.json').write_text(json.dumps(record, indent=2) + '\n')
-print('NativeMetal R16 signed arm64e bundle packed and verified.')
+print('NativeMetal signed arm64e bundle packed and verified.')

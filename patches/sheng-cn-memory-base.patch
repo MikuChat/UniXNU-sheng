@@ -1,192 +1,150 @@
 diff --git a/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/MemoryMapLib.c b/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/MemoryMapLib.c
-index acfec6a9..54848b40 100644
+index 974e1bb2..6e973b98 100644
 --- a/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/MemoryMapLib.c
 +++ b/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/MemoryMapLib.c
-@@ -62,8 +62,8 @@ STATIC EFI_MEMORY_REGION_DESCRIPTOR gMemoryDescriptor[] = {
-   {"DRAM gap 0xE671D000", 0xE671D000, 0x190E3000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
-   // Second DRAM bank from the SMEM usable-RAM partition table read on the tablet (entries 5 and 6:
-   // 0x880000000 + 1 GiB and 0x8C0000000 + 5 GiB, category SDRAM). DxeCore got a synchronous external abort
--  // clearing memory at 0x8BB300000, so the top of the first entry (to 0x8C0000000) is not given to UEFI.
--  {"DRAM bank 1 low", 0x880000000, 0x3B300000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
-+  // clearing memory at 0x8BB300000 (8 GiB) / 0x8B9D00000 (12 GiB), so the top of the first entry (to 0x8C0000000) is not given to UEFI.
-+  {"DRAM bank 1 low", 0x880000000, 0x39000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
-   // Full five-GiB extent reported by the hardware SMEM partition table.
-   // First four GiB reached userland; the added last GiB needs hardware validation.
-   {"DRAM bank 1 high", 0x8C0000000, 0x140000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
-@@ -217,12 +217,13 @@ ShengPrepareMemoryMap (IN CONST VOID *Fdt)
-   Root = FdtPathOffset (Fdt, "/");
-   Memory = FdtPathOffset (Fdt, "/memory");
-   Res = FdtPathOffset (Fdt, "/reserved-memory");
--  // These corrections are qualified against the 8 GiB sheng layout only.
-+  // These corrections are qualified against 8/12/16 GiB sheng layouts (with Conv RAM capped at 0xa00000000).
-   if (Root < 0 || Memory < 0 || Res < 0 ||
-       !ShengTwoCells (Fdt, Root, "#address-cells") || !ShengTwoCells (Fdt, Root, "#size-cells") ||
-       !ShengTwoCells (Fdt, Res, "#address-cells") || !ShengTwoCells (Fdt, Res, "#size-cells")) { return; }
-   Value = FdtGetProp (Fdt, Memory, "ddr_size", &Length);
--  if (Value == NULL || Length != 4 || Fdt32ToCpu (ReadUnaligned32 (Value)) != 8 ||
-+  UINT32 DdrSize = (Value != NULL && Length == 4) ? Fdt32ToCpu (ReadUnaligned32 (Value)) : 0;
-+  if ((DdrSize != 8 && DdrSize != 12 && DdrSize != 16) ||
-       !ShengEnabled (Fdt, Memory) || !ShengRanges (Fdt, Memory, Free, &FreeCount) ||
-       FreeCount == 0 || !ShengInitrd (Fdt, &Inputs[0])) { return; }
-   BOOLEAN HasHighBank = FALSE;
-@@ -230,8 +231,8 @@ ShengPrepareMemoryMap (IN CONST VOID *Fdt)
-     UINT64 Base = Free[I].Base;
-     UINT64 End = Free[I].End;
-     if (!((Base >= 0x80000000ULL && End <= 0x100000000ULL) ||
--          (Base >= 0x880000000ULL && End <= 0xa00000000ULL))) { return; }
--    if (Base == 0x8c0000000ULL && End == 0xa00000000ULL) { HasHighBank = TRUE; }
-+          (Base >= 0x880000000ULL && End <= 0xc00000000ULL))) { return; }
-+    if (Base <= 0x8c0000000ULL && End >= 0xa00000000ULL) { HasHighBank = TRUE; }
-     for (UINTN J = 0; J < I; J++) {
-       if (Base < Free[J].End && End > Free[J].Base) { return; }
+@@ -104,6 +104,15 @@ typedef struct { UINT64 Base; UINT64 End; } SHENG_RAM_RANGE;
+ STATIC EFI_MEMORY_REGION_DESCRIPTOR mPrepared[SHENG_RANGE_LIMIT];
+ STATIC UINTN mPreparedCount;
+ 
++// FDT properties can be 4-byte aligned while SEC still has alignment checks enabled.
++STATIC UINT64
++ShengBe64 (CONST VOID *Ptr)
++{
++  volatile CONST UINT8 *B = (volatile CONST UINT8 *)Ptr;
++  return ((UINT64)B[0] << 56) | ((UINT64)B[1] << 48) | ((UINT64)B[2] << 40) | ((UINT64)B[3] << 32) |
++         ((UINT64)B[4] << 24) | ((UINT64)B[5] << 16) | ((UINT64)B[6] << 8)  | (UINT64)B[7];
++}
++
+ STATIC BOOLEAN
+ ShengEnabled (CONST VOID *Fdt, INT32 Node)
+ {
+@@ -122,8 +131,8 @@ ShengRanges (CONST VOID *Fdt, INT32 Node, SHENG_RAM_RANGE *Ranges, UINTN *Count)
+   if (Reg == NULL) { return TRUE; }
+   if (Length < 0 || (Length % 16) != 0) { return FALSE; }
+   for (INT32 At = 0; At < Length; At += 16) {
+-    UINT64 Base = Fdt64ToCpu (ReadUnaligned64 (Reg + At));
+-    UINT64 Size = Fdt64ToCpu (ReadUnaligned64 (Reg + At + 8));
++    UINT64 Base = ShengBe64 (Reg + At);
++    UINT64 Size = ShengBe64 (Reg + At + 8);
+     if (Size == 0) { continue; }
+     if (Size > MAX_UINT64 - Base || *Count == SHENG_RANGE_LIMIT) { return FALSE; }
+     Ranges[(*Count)++] = (SHENG_RAM_RANGE){Base, Base + Size};
+@@ -139,6 +148,36 @@ ShengTwoCells (CONST VOID *Fdt, INT32 Node, CONST CHAR8 *Name)
+   return Value != NULL && Length == 4 && Fdt32ToCpu (ReadUnaligned32 (Value)) == 2;
+ }
+ 
++// This CN layout can split the required high bank into adjacent, unordered FDT tuples.
++STATIC BOOLEAN
++ShengCoalesce24GiBBanks (SHENG_RAM_RANGE *Free, UINTN *Count)
++{
++  for (UINTN I = 1; I < *Count; I++) {
++    SHENG_RAM_RANGE Range = Free[I];
++    UINTN J = I;
++    while (J > 0 && Free[J - 1].Base > Range.Base) {
++      Free[J] = Free[J - 1];
++      J--;
++    }
++    Free[J] = Range;
++  }
++
++  UINTN Merged = 0;
++  BOOLEAN Covered = FALSE;
++  for (UINTN I = 0; I < *Count; I++) {
++    if (Merged != 0 && Free[Merged - 1].End == Free[I].Base) {
++      Free[Merged - 1].End = Free[I].End;
++    } else {
++      Free[Merged++] = Free[I];
++    }
++    if (Free[Merged - 1].Base <= 0x8c0000000ULL && Free[Merged - 1].End >= 0xa00000000ULL) {
++      Covered = TRUE;
++    }
++  }
++  *Count = Merged;
++  return Covered;
++}
++
+ STATIC BOOLEAN
+ ShengCut (SHENG_RAM_RANGE *Ranges, UINTN *Count, SHENG_RAM_RANGE Cut)
+ {
+@@ -209,9 +248,9 @@ ShengInitrd (CONST VOID *Fdt, SHENG_RAM_RANGE *Range)
+   if (Start == NULL || End == NULL || (StartLength != 4 && StartLength != 8) ||
+       (EndLength != 4 && EndLength != 8)) { return FALSE; }
+   Range->Base = StartLength == 4 ? Fdt32ToCpu (ReadUnaligned32 (Start)) :
+-    Fdt64ToCpu (ReadUnaligned64 (Start));
++    ShengBe64 (Start);
+   Range->End = EndLength == 4 ? Fdt32ToCpu (ReadUnaligned32 (End)) :
+-    Fdt64ToCpu (ReadUnaligned64 (End));
++    ShengBe64 (End);
+   return Range->Base < Range->End && Range->End <= MAX_UINT64 - SHENG_PAGE_MASK;
+ }
+ 
+@@ -250,17 +289,30 @@ ShengPrepareMemoryMap (IN CONST VOID *Fdt)
      }
-@@ -263,7 +264,7 @@ ShengPrepareMemoryMap (IN CONST VOID *Fdt)
-   Inputs[1] = (SHENG_RAM_RANGE){(UINT64)(UINTN)Fdt, (UINT64)(UINTN)Fdt + Total};
-   for (UINTN I = 0; I < ARRAY_SIZE (Inputs); I++) {
-     if (!((Inputs[I].Base >= 0x80000000ULL && Inputs[I].End <= 0x100000000ULL) ||
--          (Inputs[I].Base >= 0x880000000ULL && Inputs[I].End <= 0xa00000000ULL))) { return; }
-+          (Inputs[I].Base >= 0x880000000ULL && Inputs[I].End <= 0xc00000000ULL))) { return; }
-     Inputs[I].Base &= ~SHENG_PAGE_MASK;
-     Inputs[I].End = (Inputs[I].End + SHENG_PAGE_MASK) & ~SHENG_PAGE_MASK;
-     if (!ShengCut (Free, &FreeCount, Inputs[I])) { return; }
-@@ -344,7 +345,8 @@ ShengPrepareMemoryMap (IN CONST VOID *Fdt)
    }
-   for (UINTN I = 0; I < FreeCount; I++) {
-     UINT64 Base = (Free[I].Base + 0xfff) & ~0xfffULL;
--    UINT64 End = Free[I].End & ~0xfffULL;
-+    UINT64 End = MIN (Free[I].End, 0xa00000000ULL) & ~0xfffULL;
-+    if (Base >= End) { continue; }
-     if (!ShengAppend (ShengFreeDescriptor (), Base, End, &Count)) { return; }
+   if (HighBankBytes < 0x40000000ULL) { return; }
+-  for (INT32 Node = FdtFirstSubnode (Fdt, Res); Node >= 0; Node = FdtNextSubnode (Fdt, Node)) {
++  Value = FdtGetProp (Fdt, Memory, "ddr_size", &Length);
++  BOOLEAN Cn24GiB = Value != NULL && Length == 4 && Fdt32ToCpu (ReadUnaligned32 (Value)) == 24;
++  if (Cn24GiB) {
++    if (!ShengCoalesce24GiBBanks (Free, &FreeCount) ||
++        (FdtGetProp (Fdt, Res, "ranges", &Length) != NULL && Length != 0)) { return; }
++    // Retain the qualified CN high-bank aperture and keep its protected gap out of DXE.
++    if (!ShengCut (Free, &FreeCount, (SHENG_RAM_RANGE){0x8b9000000ULL, 0x8c0000000ULL}) ||
++        !ShengCut (Free, &FreeCount, (SHENG_RAM_RANGE){0xb00000000ULL, 0x1000000000ULL})) { return; }
++  }
++  INT32 Node;
++  for (Node = FdtFirstSubnode (Fdt, Res); Node >= 0; Node = FdtNextSubnode (Fdt, Node)) {
+     if (ShengEnabled (Fdt, Node) && !ShengRanges (Fdt, Node, Reserved, &ReservedCount)) { return; }
    }
-   mPreparedCount = Count;
++  if (Cn24GiB && Node != -FDT_ERR_NOTFOUND) { return; }
+   // Preserve the FDT reservation block, including entries outside /reserved-memory.
+   UINT32 Total = FdtTotalSize (Fdt);
+   UINT32 Offset = Fdt32ToCpu (ReadUnaligned32 ((CONST UINT8 *)Fdt + 16));
+   BOOLEAN Terminated = FALSE;
+-  if (Total < 40 || Total > SIZE_4MB || Offset < 40 || (Offset & 7)) { return; }
+-  while (Offset <= Total && Total - Offset >= 16) {
+-    UINT64 Base = Fdt64ToCpu (ReadUnaligned64 ((CONST UINT8 *)Fdt + Offset));
+-    UINT64 Size = Fdt64ToCpu (ReadUnaligned64 ((CONST UINT8 *)Fdt + Offset + 8));
++  UINT32 Structure = Fdt32ToCpu (ReadUnaligned32 ((CONST UINT8 *)Fdt + 8));
++  if (Total < 40 || Total > SIZE_4MB || Offset < 40 || (Offset & 7) ||
++      Structure > Total || Offset >= Structure) { return; }
++  while (Offset <= Structure && Structure - Offset >= 16) {
++    UINT64 Base = ShengBe64 ((CONST UINT8 *)Fdt + Offset);
++    UINT64 Size = ShengBe64 ((CONST UINT8 *)Fdt + Offset + 8);
+     Offset += 16;
+     if (Base == 0 && Size == 0) { Terminated = TRUE; break; }
+     if (Size > MAX_UINT64 - Base || ReservedCount == SHENG_RANGE_LIMIT) { return; }
 diff --git a/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/Test/test_memory_map.py b/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/Test/test_memory_map.py
-index ff39ffc2..4601025b 100644
+index 97a6c62b..dd504172 100644
 --- a/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/Test/test_memory_map.py
 +++ b/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/Test/test_memory_map.py
-@@ -1,16 +1,19 @@
- #!/usr/bin/env python3
--"""Host qualification of ShengPrepareMemoryMap() R1 ("Kernel" 0xA8000000+256 MiB reclaim)."""
-+"""Host qualification of ShengPrepareMemoryMap() R1 ("Kernel" 0xA8000000+256 MiB reclaim) and 12 GiB layout."""
- from pathlib import Path
- import ctypes
-+import shutil
- import struct
- import subprocess
-+import sys
- import tempfile
+@@ -167,6 +167,7 @@ static inline int CompareMem(const void *a, const void *b, size_t n) { return me
+ #pragma once
+ #include <stdint.h>
+ #include <string.h>
++#define FDT_ERR_NOTFOUND 1
+ static inline uint32_t Fdt32ToCpu(uint32_t v) { return __builtin_bswap32(v); }
+ static inline uint64_t Fdt64ToCpu(uint64_t v) { return __builtin_bswap64(v); }
+ static inline uint32_t fdt_u32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
+@@ -439,6 +440,21 @@ def main():
+         fdt_16g_res = [d for d in descs_16g if d.Address == fdt_addr and d.Address + d.Length == fdt_16g_end and d.MemoryType == RESERV]
+         assert len(fdt_16g_res) == 1, fdt_16g_res
  
- MM_DIR = Path(__file__).resolve().parent.parent
- 
- 
--def build_fdt(memory_ranges, reserved_nodes, memreserve, initrd_start, initrd_end, mpss_disabled=True):
--    """Build a valid v17 FDT matching sheng 8 GiB layout."""
-+def build_fdt(memory_ranges, reserved_nodes, memreserve, initrd_start, initrd_end,
-+              mpss_disabled=True, ddr_size=8):
-+    """Build a valid v17 FDT matching sheng 8/12/16 GiB layout."""
-     strings = bytearray()
-     str_off = {}
- 
-@@ -44,7 +47,7 @@ def build_fdt(memory_ranges, reserved_nodes, memreserve, initrd_start, initrd_en
- 
-     begin_node('memory')
-     prop('device_type', b'memory\x00')
--    prop('ddr_size', struct.pack('>I', 8))
-+    prop('ddr_size', struct.pack('>I', ddr_size))
-     reg = b''.join(struct.pack('>QQ', base, size) for base, size in memory_ranges)
-     prop('reg', reg)
-     end_node()
-@@ -286,12 +289,28 @@ int run_prepare_at(uint64_t fdt_addr, const void *fdt_bytes, size_t fdt_len,
-   munmap(buf, map_len);
-   return used_prepared;
- }
-+
-+int run_fallback(EFI_MEMORY_REGION_DESCRIPTOR *out_desc, uint8_t *out_count) {
-+  ShengPrepareMemoryMap(NULL);
-+  EFI_MEMORY_REGION_DESCRIPTOR *descs = NULL;
-+  uint8_t cnt = 0;
-+  GetMemoryMap(&descs, &cnt);
-+  *out_count = cnt;
-+  memcpy(out_desc, descs, cnt * sizeof(*out_desc));
-+  return (mPreparedCount != 0) ? 1 : 0;
-+}
- ''')
--    lib = work / 'mm.dylib'
--    subprocess.run([
--        'clang', '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined', '-fno-sanitize-recover=all',
--        '-shared', '-fPIC', '-I', str(work), '-I', str(MM_DIR), str(harness), '-o', str(lib)
--    ], check=True)
-+    cc = shutil.which('clang') or shutil.which('gcc')
-+    assert cc is not None, 'Neither clang nor gcc found in PATH'
-+    ext = '.dylib' if sys.platform == 'darwin' else '.so'
-+    lib = work / f'mm{ext}'
-+    cmd = [
-+        cc, '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined', '-fno-sanitize-recover=all',
-+        '-shared', '-fPIC', '-I', str(work), '-I', str(MM_DIR), str(harness), '-o', str(lib),
-+    ]
-+    if Path(cc).name.startswith('gcc') and sys.platform != 'darwin':
-+        cmd.append('-lubsan')
-+    subprocess.run(cmd, check=True)
-     return ctypes.CDLL(str(lib))
- 
- 
-@@ -303,6 +322,14 @@ def run_case(lib, fdt_addr, fdt_blob):
-     return [out[i] for i in range(cnt.value)]
- 
- 
-+def run_fallback(lib):
-+    out = (Descriptor * 128)()
-+    cnt = ctypes.c_uint8(0)
-+    rc = lib.run_fallback(out, ctypes.byref(cnt))
-+    assert rc == 0, f'Expected static fallback when FDT is NULL (rc={rc})'
-+    return [out[i] for i in range(cnt.value)]
-+
-+
- def main():
-     with tempfile.TemporaryDirectory() as td:
-         lib = compile_host(Path(td))
-@@ -360,8 +387,44 @@ def main():
-             hits = [d for d in descs2 if d.Address <= guard_base and d.Address + d.Length >= guard_base + guard_len]
-             assert len(hits) == 1 and hits[0].MemoryType == RESERV and hits[0].ResourceType == MEM_RES, hits
- 
-+        # Case 3: Static fallback caps "DRAM bank 1 low" at 0x880000000 + 0x39000000 (below 0x8B9D00000 abort)
-+        fallback = run_fallback(lib)
-+        bank1_low = [d for d in fallback if d.Name.decode() == 'DRAM bank 1 low']
-+        assert len(bank1_low) == 1
-+        assert bank1_low[0].Address == 0x880000000 and bank1_low[0].Length == 0x39000000
-+        assert not any(
-+            d.Address <= 0x8B9D00000 < d.Address + d.Length and d.MemoryType == CONV
-+            for d in fallback
-+        ), 'Static fallback Conv RAM must not cover 0x8B9D00000'
-+
-+        # Case 4: 12 GiB ABL layout (ddr_size=12, bank 1 low stops at 0x8B9D00000, bank 1 high extends to 0xB00000000)
-+        mem_12g = [(0x80000000, 0x80000000), (0x880000000, 0x39D00000), (0x8C0000000, 0x240000000)]
-+        fdt_12g = build_fdt(mem_12g, base_reserved, [], 0xAA000000, 0xAEB00000, ddr_size=12)
-+        descs_12g = run_case(lib, fdt_addr, fdt_12g)
-+        assert len(descs_12g) < 128, f'Descriptor overflow risk: {len(descs_12g)}'
-+        ram_12g = sorted([d for d in descs_12g if d.Address >= 0x80000000], key=lambda d: d.Address)
-+        for i in range(len(ram_12g)):
-+            assert ram_12g[i].Address % 0x1000 == 0 and ram_12g[i].Length % 0x1000 == 0
-+            if i > 0:
-+                prev_end = ram_12g[i - 1].Address + ram_12g[i - 1].Length
-+                assert prev_end <= ram_12g[i].Address, (
-+                    f'12G Overlap: {ram_12g[i-1].Name} {hex(ram_12g[i-1].Address)}..{hex(prev_end)} vs '
-+                    f'{ram_12g[i].Name} {hex(ram_12g[i].Address)}')
-+        assert not any(
-+            d.Address <= 0x8B9D00000 < d.Address + d.Length and d.MemoryType == CONV
-+            for d in ram_12g
-+        ), '12 GiB map Conv RAM must not cover 0x8B9D00000'
-+        assert all(
-+            d.Address + d.Length <= 0xA00000000
-+            for d in ram_12g if d.MemoryType == CONV
-+        ), '12 GiB Conv RAM must remain capped at 0xA00000000'
-+        high_conv_12g = [d for d in ram_12g if d.Address >= 0x880000000 and d.MemoryType == CONV]
-+        assert any(d.Address == 0x880000000 and d.Length == 0x39000000 for d in high_conv_12g), high_conv_12g
-+        assert any(d.Address == 0x8B9000000 and d.Length == 0x00D00000 for d in high_conv_12g), high_conv_12g
++        # The 24 GiB CN board reports split and possibly unsorted high banks.
++        # Retain the known aperture and both handoff inputs alongside upstream reclaim.
++        mem_24g = [(0x980000000, 0x300000000), (0x80000000, 0x80000000),
++                   (0x880000000, 0x100000000), (0xC80000000, 0x180000000)]
++        fdt_24g = build_fdt(mem_24g, high_carve_res, [(0xA50000000, 0x100000)],
++                            0xAA000000, 0xAEB00000, ddr_size=24)
++        descs_24g = run_case(lib, fdt_addr, fdt_24g)
++        conv_24g = [(d.Address, d.Address + d.Length) for d in descs_24g if d.MemoryType == CONV]
++        high_24g = sorted((start, end) for start, end in conv_24g if start >= 0x880000000)
++        assert high_24g == [(0x880000000, 0x8B9000000), (0x8C0000000, fdt_addr),
++                            ((fdt_addr + len(fdt_24g) + 0xFFF) & ~0xFFF, 0x900000000),
++                            (0x901000000, 0xA50000000), (0xA50100000, 0xB00000000)], high_24g
++        assert all(end <= 0xAA000000 or start >= 0xAEB00000 for start, end in conv_24g)
++        assert any(start <= 0xA6100000 and end >= 0xA7000000 for start, end in conv_24g)
 +
          print(f'PASS: ShengPrepareMemoryMap R1 ("Kernel" 0xA8000000+256 MiB): count={len(descs1)}/128, '
--              f'reclaimed={reclaimed_mib:.2f} MiB Conv, Inputs[0..1] + ABL reserved/memreserve + UEFI FD + GOP strictly preserved')
-+              f'reclaimed={reclaimed_mib:.2f} MiB Conv, Inputs[0..1] + ABL reserved/memreserve + UEFI FD + GOP strictly preserved; '
-+              f'12 GiB count={len(descs_12g)}/128 (0x8B9D00000 excluded, capped <= 0xA00000000)')
+               f'reclaimed={reclaimed_mib:.2f} MiB Conv, Inputs[0..1] + ABL reserved/memreserve + UEFI FD + GOP strictly preserved')
  
- 
- if __name__ == '__main__':

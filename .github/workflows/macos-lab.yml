@@ -1,4 +1,4 @@
-name: sheng macOS NativeMetal R16
+name: sheng macOS upstream Data-preserving update
 
 on:
   push:
@@ -24,6 +24,9 @@ jobs:
       UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
       UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
       INSTALLED_SEED_SHA256: a7b8ee1d82124040dd353e115b98ff1b15f246f786b73e3443c265f03e9d5325
+      INSTALLED_DATA_UUID: D15E8697-EEEF-4D5F-9938-2E9D21EEC48C
+      INSTALLED_ROOT_SHA256: 35b1c581c7074c626b4b3750af93901a988425e42671f1aaeafd7fd6e13de199
+      INSTALLED_ROOT_MANIFEST_SHA256: d93a00b589d64b7e0757aa40288aaa927a5364382ec5a0dd08faa3629d9a7d8b
     steps:
       - name: Check out device sources
         uses: actions/checkout@v4
@@ -35,7 +38,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: 0b0265cd6292c813ed714460579666ffc07574df
+          ref: f383c9fad229bee0e9b2161fd05c6eaf78bc858e
           path: UniXNU
           submodules: recursive
           persist-credentials: false
@@ -43,14 +46,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/uefi-sheng
-          ref: 4e782bdcb040f3e5b1754b7f11f28a75e1a98871
+          ref: e0dcc1144a02979a356271fa620bddb945475460
           path: uefi-sheng
           persist-credentials: false
-      - name: Check out NativeMetal R16 sources
+      - name: Check out official NativeMetal sources
         uses: actions/checkout@v4
         with:
           repository: UniXNU/NativeMetal
-          ref: b17c4b77bed15a6de105e2e8712ad1bd095e19e8
+          ref: f884d7ea60213e366d6b3da4d3427ac151b41ad2
           path: NativeMetal
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -140,13 +143,14 @@ jobs:
           git -C uefi-sheng apply --check ../device/patches/sheng-cn-memory-base.patch
           git -C uefi-sheng apply ../device/patches/sheng-cn-memory-base.patch
           python3 device/scripts/apply-12g-ram-patches.py --uefi uefi-sheng --unixnu UniXNU
+          python3 uefi-sheng/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/Test/test_memory_map.py
       - name: Prepare macOS root policies
         working-directory: UniXNU
         run: |
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
           ./unixnu fetch --os macos-27
           python3 ../device/scripts/prepare-macos-install.py
-      - name: Build the signed R16 GPU addon
+      - name: Build the signed NativeMetal GPU addon
         run: python3 device/scripts/build-native-metal-r16.py --core UniXNU --native NativeMetal --out native-out
       - name: Build macOS boot and payload
         id: build-images
@@ -154,11 +158,11 @@ jobs:
         run: |
           scripts/package.sh --os macos-27 --uefi ../uefi-sheng \
             --gpu-addon "$GITHUB_WORKSPACE/native-out/native-metal-r16-addon.bin"
-      - name: Build and size-check the userdata root image
+      - name: Require byte-identical installed root and Data layout
         working-directory: UniXNU
         run: |
           python3 - <<'PYTHON'
-          import json, subprocess, sys
+          import json, os, subprocess, sys
           sys.path.insert(0, 'scripts')
           from unixnu.cli import parser
           from unixnu.config import Context
@@ -171,9 +175,34 @@ jobs:
               objects += ['--object', f'{name}.vroot={ctx.tree}/build/verified-root-{name}/hashes.bin']
           subprocess.run(['./unixnu', *args, *objects], check=True)
           metadata = json.loads(paths(ctx)[2].read_text())
-          capacity = metadata['userdata_bytes']
-          if capacity != 112948129792 or metadata['image_bytes'] + (85 + 1) * 2**30 > capacity:
-              raise SystemExit('The macOS root, 85 GiB Data volume and 1 GiB log reserve must fit the 128 GB partition.')
+          expected = {
+              'image_sha256': os.environ['INSTALLED_ROOT_SHA256'],
+              'manifest_sha256': os.environ['INSTALLED_ROOT_MANIFEST_SHA256'],
+              'image_bytes': 17603493888,
+              'userdata_bytes': 112948129792,
+          }
+          different = [key for key, value in expected.items() if metadata[key] != value]
+          if different:
+              raise SystemExit('Installed root compatibility failed: ' + ', '.join(different))
+          userdata = ctx.board['userdata']
+          geometry = (userdata['first_lba'], userdata['last_lba'], userdata['lba_bytes'])
+          data_gib = ctx.board['payload']['runtime']['data_gib']
+          if geometry != (3094592, 30669818, 4096) or data_gib != 85:
+              raise SystemExit('Installed userdata geometry or 85 GiB Data capacity changed')
+          if metadata['image_bytes'] + (data_gib + 1) * 2**30 > metadata['userdata_bytes']:
+              raise SystemExit('Installed root overlaps Data or the log reserve')
+          package = json.loads((ctx.work / 'package.manifest.json').read_text())
+          runtime = package['runtime']
+          if (package['os_profile'] != 'macos-27.3-26C5035r' or
+              runtime['data_volume_uuid'] != os.environ['INSTALLED_DATA_UUID'] or
+              runtime['inputs']['data_ramdisk'] != os.environ['INSTALLED_SEED_SHA256']):
+              raise SystemExit('Installed macOS build or Data volume identity changed')
+          proof = dict(expected, data_gib=data_gib, log_reserve_gib=1,
+                       data_volume_uuid=runtime['data_volume_uuid'],
+                       data_seed_sha256=runtime['inputs']['data_ramdisk'],
+                       installed_build_run=47749441981)
+          (ctx.work / 'boot-update-compatibility.json').write_text(json.dumps(proof, indent=2) + '\n')
+          print('PASS: byte-identical installed macOS root, original Data seed and matching Data layout')
           PYTHON
       - name: Stage device artifacts
         run: |
@@ -184,13 +213,11 @@ jobs:
           cp "$target/boot/boot.img" "$target/package.manifest.json" artifacts/
           cp uefi-sheng/Build/shengPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd artifacts/
           cp native-out/native-metal-r16.json artifacts/
-          cp "$target/userdata/userdata-root.json" artifacts/
-          zstd -T0 -3 --sparse "$target/userdata/userdata-root.img" -o artifacts/userdata-root.img.zst
-          (cd artifacts && shasum -a 256 native-metal-r16.json package.manifest.json userdata-root.json userdata-root.img.zst > SHA256SUMS)
+          cp "$target/userdata/userdata-root.json" "$target/boot-update-compatibility.json" artifacts/
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: macos-r16-build-logs
+          name: macos-upstream-update-build-logs
           path: |
             UniXNU/out/sheng/*/*/logs/*.log
             UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.log
@@ -232,26 +259,15 @@ jobs:
           "$llvm_bin/llvm-objcopy" -O binary --only-section=.text "$RUNNER_TEMP/sheng-stage6.o" "$RUNNER_TEMP/sheng-stage6.bin"
           mkdir artifacts-cn
           python3 device/scripts/package-sheng-cn-boot.py artifacts/boot.img "$donor" \
-            artifacts/SILICIUM_UEFI.fd artifacts-cn/boot-cn24g-r16.img --stage6-shim "$RUNNER_TEMP/sheng-stage6.bin" --donor-sha256 "$SHENG_CN_BOOT_DONOR_SHA256" --max-bytes "$limit"
-          (cd artifacts-cn && shasum -a 256 boot-cn24g-r16.img > SHA256SUMS)
-      - name: Upload China ABL boot image
+            artifacts/SILICIUM_UEFI.fd artifacts-cn/boot-cn24g-upstream.img --stage6-shim "$RUNNER_TEMP/sheng-stage6.bin" --donor-sha256 "$SHENG_CN_BOOT_DONOR_SHA256" --max-bytes "$limit"
+          cp artifacts/*.json artifacts-cn/
+          (cd artifacts-cn && shasum -a 256 boot-cn24g-upstream.img *.json > SHA256SUMS)
+      - name: Upload Data-preserving China ABL boot update
         if: steps.cn-boot.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos-27-native-metal-r16-cn-stage6
+          name: sheng-macos-27-upstream-preserve-data-cn-stage6
           path: artifacts-cn/
-          compression-level: 0
-          retention-days: 3
-      - name: Upload macOS root storage
-        uses: actions/upload-artifact@v4
-        with:
-          name: sheng-macos-27-native-metal-r16-root
-          path: |
-            artifacts/userdata-root.json
-            artifacts/userdata-root.img.zst
-            artifacts/native-metal-r16.json
-            artifacts/package.manifest.json
-            artifacts/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
