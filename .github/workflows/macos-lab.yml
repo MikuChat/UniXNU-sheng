@@ -107,7 +107,6 @@ jobs:
               output.write('CLANG_BIN=' + str(toolchain) + '/\n')
           PYTHON
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
-          rustup target add --toolchain 1.98.0 aarch64-apple-darwin
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
       - name: Identify kernel SDK cache

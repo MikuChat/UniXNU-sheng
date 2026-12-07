@@ -35,8 +35,16 @@ def capture(*cmd):
 assert capture('git', '-C', native, 'rev-parse', 'HEAD') == NATIVE_METAL_REVISION
 assert capture('git', '-C', core, 'rev-parse', 'HEAD') == CORE_REVISION
 # Build the FFI archive first, so compiler setup failures still yield useful evidence.
-run('cargo','+1.98.0','build','--locked','--release','-p','native-metal-v2-ffi','--target','aarch64-apple-darwin',cwd=native)
-ffi=native/'target/aarch64-apple-darwin/release/libnative_metal_v2_ffi.a'
+rust_target = 'arm64e-apple-darwin'
+sdk = capture('xcrun', '--sdk', 'macosx', '--show-sdk-path')
+cargo_target = out / 'cargo'
+rust_env = dict(os.environ, RUSTC_BOOTSTRAP='1', MACOSX_DEPLOYMENT_TARGET='27.0', SDKROOT=sdk)
+run('cargo', '+1.98.0', '-Z', 'build-std=std,panic_unwind', 'build', '--locked', '--release',
+    '-p', 'native-metal-v2-ffi', '--target', rust_target, '--target-dir', cargo_target, cwd=native, env=rust_env)
+ffi = cargo_target / rust_target / 'release/libnative_metal_v2_ffi.a'
+archs = capture('xcrun', 'lipo', '-archs', ffi)
+if archs != 'arm64e':
+    raise SystemExit(f'NativeMetal Rust archive requires arm64e, found {archs!r}')
 shutil.copy2(ffi,out/ffi.name)
 # Reuse the official core's Mesa source pin, patch verification and Darwin build,
 # but do not link Turnip's dynamic library or the old translator.
@@ -57,7 +65,6 @@ if not (venv/'bin/python').is_file():
 run(venv/'bin/python','-m','pip','install','-r',core/'scripts/requirements-adreno-compiler.txt')
 run(sys.executable,core/'scripts/build-turnip-darwin.py','--target','macos27',cwd=core)
 mb=core/'build/mesa-tu-macos27'
-sdk=capture('xcrun','--sdk','macosx','--show-sdk-path')
 common=['-target','arm64e-apple-macos27.0','-isysroot',sdk,'-O2','-g','-fstack-protector-strong']
 air=native/'cpp/air-to-nir'
 pm4=native/'cpp/pm4-a740'

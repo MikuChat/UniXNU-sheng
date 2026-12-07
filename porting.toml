@@ -24,6 +24,11 @@ kind = "source"
 reference = "board.toml"
 result = "Implementation and configuration described in this section"
 
+[[area.evidence]]
+kind = "source"
+reference = ".github/workflows/macos-lab.yml"
+result = "The macOS R16 workflow installs Rust 1.98.0 with rust-src for the arm64e NativeMetal archive."
+
 
 [[area.evidence]]
 kind = "source"
@@ -240,6 +245,11 @@ next_action = ["Record clock/PHY/reset initialization ownership and the SMMU str
 kind = "source"
 reference = "https://github.com/UniXNU/ShengUfs/blob/e2b32cc429e8cf1501161c1d8c517f8994ceb9b2/NativeUfs.cpp"
 result = "Implementation and configuration described in this section"
+
+[[area.evidence]]
+kind = "source"
+reference = ".github/workflows/macos-lab.yml"
+result = "The macOS R16 workflow restores the preserved Data seed and packages the 128 GB userdata root after building the arm64e NativeMetal addon."
 
 [[area.evidence]]
 kind = "host"
@@ -547,6 +557,11 @@ findings = ["Shared uniform descriptor ranges in RUNTIME 2339 can place a bindin
 completion = ["GPU submissions complete, mapping/fence handling is correct, a known image renders, and the selected Metal client presents it."]
 limits = ["A740 coverage depends on the selected firmware and OS ABI; board qualification requires its own memory and power evidence."]
 next_action = ["Qualify concurrent Metal clients, repeated preemption, rendered pixels and frame pacing on sheng with iPadOS 27.", "Run third-party Metal applications with cryptid 0 on the metal2vulkan 963f0e64 build. Find why backboardd stopped presenting with metal-flow=1 before enabling any of its three paths."]
+
+[[area.evidence]]
+kind = "source"
+reference = "scripts/build-native-metal-r16.py"
+result = "The R16 FFI and Rust standard library target arm64e-apple-darwin. The builder checks the archive architecture before linking and applies the core PAC rewrite before signing."
 
 [[area.evidence]]
 kind = "host"
@@ -1014,6 +1029,11 @@ findings = ["The selected --icon-path capture requests the chosen IconServices t
 completion = ["Kernel and prelink succeed, payload contains all declared inputs, and the boot image matches the bootloader format and size limit."]
 limits = ["Device logging confirms the reference/import repair passed corecrypto initialization and reached the native legacy-display constructor. The next failure exposed unrelocated absolute adapter branches. Hardware verifies the branch repair and vnode descriptor repair through OS/SystemCryptex mounting. The final collection still reports two unresolved data references and 24 trap references; later boot validation must be recorded separately.", "Image output depends on the selected ABI audits, firmware and volume policy inputs."]
 next_action = ["Attach artifact paths and exact source revisions to the next image build record."]
+
+[[area.evidence]]
+kind = "source"
+reference = ".github/workflows/macos-lab.yml"
+result = "The macOS R16 job requires the signed arm64e NativeMetal addon for China ABL boot and userdata root assembly."
 
 [[area.evidence]]
 kind = "source"
