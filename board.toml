@@ -221,11 +221,12 @@ ramdisk_max_bytes = 199229440
 "patch_series" = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/xnu-12377/series", "device:patches/xnu-12377/ipados27-memory/series"]
 
 ["os_overrides"."ipados-27.0.1-24A446"."payload"."adt"]
-# As macOS 27.3 on the same 8 GiB tablet: a 6 GiB window over DRAM bank 1 from 0x880000000. DarwinBoot lists the inaccessible
-# range 0x8BB300000..0x8C0000000 and firmware-held memory, and the kernel leaves them out. The kernel adopts the free low DRAM
-# bank outside the window as VM memory (memory-outside=0 turns it off); the audio DSP buffer at 0xd0000000 stays out.
+# 6 GiB base window over DRAM bank 1 from 0x880000000, expanding up to 10 GiB (0x280000000) on 12/24 GiB sheng boards
+# while publishing only the low DRAM bank in darwinboot-memory-outside so XNU's 4 GiB outside-adoption envelope succeeds.
 "owned_memory_size" = "0x180000000"
+"owned_memory_max_size" = "0x280000000"
 "owned_memory_excluded_ranges" = 64
+"loader_inputs" = true
 "owned_memory_outside_ranges" = 64
 "owned_memory_outside_reserved" = ["0xd0000000:0x10000"]
 
