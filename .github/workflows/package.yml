@@ -56,6 +56,8 @@ jobs:
           submodules: recursive
       - name: Apply the validated CN 24 GiB UEFI map
         run: git -C uefi-sheng apply ../device/patches/sheng-cn-24g-uefi.patch
+      - name: Apply the 24 GiB XNU and DarwinBoot memory window patches
+        run: python3 device/scripts/apply-12g-ram-patches.py --unixnu UniXNU
       - name: tools
         run: |
           brew install dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup zstd blacktop/tap/ipsw
