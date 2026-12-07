@@ -2,7 +2,7 @@
 """Build the C parts of QcomIris (the iris core, sessions and buffers, the VPU SMMU domain, the VideoToolbox paravirtualized codec
 host) for the selected native kernel, with the flags of one osfmk file. The ArmSmmu4K kit itself comes from the GPU kit archive.
 Prints OBJ lines for the board build."""
-import argparse, hashlib, json, subprocess, sys
+import argparse, hashlib, json, os, subprocess, sys
 from pathlib import Path
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('component', type=Path)
@@ -33,8 +33,9 @@ for source in sources:
         elif not value.startswith('-W'):
             cmd.append(value)
         i += 1
-    # -Os: the kernel's native text has little room left below the collection data.
-    cmd += ['-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only'] + ['-I' + str(d) for d in includes]
+    # -Os, -Oz on iPadOS: the kernel's native text has little room left below the collection data (package run 47471457070
+    # was 48 KiB over).
+    cmd += ['-Os' if os.environ.get('UNIXNU_XNU_TARGET') == 'macosx' else '-Oz', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only'] + ['-I' + str(d) for d in includes]
     (out / (source.stem + '.command.json')).write_text(json.dumps(cmd, indent=2) + '\n')
     result = subprocess.run(cmd, cwd=recipe['directory'], text=True, capture_output=True)
     (out / (source.stem + '.log')).write_text(result.stdout + result.stderr)

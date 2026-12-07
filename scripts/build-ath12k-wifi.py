@@ -17,9 +17,10 @@ subprocess.run(['bash', str(module / 'tools/fetch-sources.sh')], check=True, std
 subprocess.run(['bash', str(module / 'tools/prepare.sh')], check=True, stdout=subprocess.DEVNULL)
 clang = subprocess.run(['xcrun', '-f', 'clang'], check=True, capture_output=True, text=True).stdout.strip()
 resource = subprocess.run([clang, '-print-resource-dir'], check=True, capture_output=True, text=True).stdout.strip() + '/include'
-# -Os on iPadOS: the native kernel text of the 24A446 collection has little room left below the collection data, and the
-# WiFi stack is its largest board part (about 900 KiB at -O2). macOS keeps -O2.
-OPTIMIZE = '-O2' if os.environ.get('UNIXNU_XNU_TARGET') == 'macosx' else '-Os'
+# -Oz on iPadOS: the native kernel text of the 24A446 collection has little room left below the collection data, and the
+# WiFi stack is its largest board part (about 900 KiB at -O2). Package run 47471457070 was 48 KiB over with it at -Os.
+# macOS keeps -O2.
+OPTIMIZE = '-O2' if os.environ.get('UNIXNU_XNU_TARGET') == 'macosx' else '-Oz'
 flags = ['-target', TRIPLE, '-mkernel', OPTIMIZE, '-g0', '-ffreestanding', '-fno-builtin', '-fno-common', '-fno-strict-aliasing', '-fwrapv',
          '-fno-stack-protector', '-Wno-incompatible-pointer-types', '-Wno-error', '-fno-delete-null-pointer-checks', '-mgeneral-regs-only', '-momit-leaf-frame-pointer', '-std=gnu11', '-w',
          f'-fmacro-prefix-map={module}=Ath12kWifi',
