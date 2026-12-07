@@ -11,7 +11,7 @@
 
 ["userdata"]
 "first_lba" = 3094592
-"last_lba" = 64007162
+"last_lba" = 30669818
 "lba_bytes" = 4096
 
 
@@ -64,7 +64,7 @@
 tool = "scripts/build-boot-runtime.py"
 target = "ios27"
 build = "24A446"
-data_gib = 215
+data_gib = 85
 skip_setup = true
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 wallpapers = ["ipados27", "ipados27-floating"]
@@ -222,6 +222,7 @@ ramdisk_max_bytes = 199229440
 
 ["os_overrides"."macos-27.3-26C5035r"."payload"]
 "timeout" = 1
+"panic_screen" = false
 # The macOS kernel collection (137 MiB), the Data seed (20 MiB) and the GPU addon (the Metal plugin and Turnip, zlib-compressed).
 # iPadOS 17 and 26 images boot on this device with 208 MiB.
 "size_mib" = 256
@@ -242,7 +243,7 @@ ramdisk_max_bytes = 199229440
 # so for the first seconds of use on macOS). thermal=1 logs the SoC temperatures beside the firmware's frequency limit, and thermal-level=1 gives
 # macOS its thermal pressure level from them (the service thermalmonitord reads). board-clock=7 runs the calendar from the
 # PMIC counter plus the offset stored in the PMIC, and stores it when the system sets the time.
-"kernel_args" = ["debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0", "native-source-storage=1", "native-ufs-root=1", "offline-mobile-graphics-load=1", "offline-mobile-graphics-client=1", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-unit-scale=2", "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-transfer=1", "offline-legacy-phase=4", "offline-key-events=1", "aks=1", "offline-hid-input=1", "offline-hid-home=1", "touch=4", "touch-hid=1", "buttons=1", "keyboard=1", "log=1", "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "data-persist=2", "backlight=1", "cpufreq=4", "dpu-scanout=2", "no-lc=1", "vsync=120", "vsync-fixed=1", "usb=1", "adsp=2", "audio=12", "wifi=5", "apfs-boot-shim=1", "ethernet=1", "bluetooth=1", "fb-half=2", "gpu-power=9", "gpu-metal=1", "fb-gpu=1", "fb-bgra=1", "gpu-dcvs=1", "gpu-addon=1", "timebase-hz=24000000", "ca-triple-buffer=1", "ca-free-wakeup=1", "uefi-watchdog=1", "ci-mps=0"]
+"kernel_args" = ["debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0", "native-source-storage=1", "native-ufs-root=1", "offline-mobile-graphics-load=1", "offline-mobile-graphics-client=1", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-unit-scale=2", "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-transfer=1", "offline-legacy-phase=4", "offline-key-events=1", "aks=1", "offline-hid-input=1", "offline-hid-home=1", "touch=4", "touch-hid=1", "buttons=1", "keyboard=1", "log=1", "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "data-persist=2", "backlight=1", "cpufreq=4", "dpu-scanout=2", "no-lc=1", "vsync=120", "vsync-fixed=1", "usb=1", "adsp=2", "audio=12", "wifi=5", "apfs-boot-shim=1", "ethernet=1", "bluetooth=1", "fb-half=2", "gpu-power=9", "gpu-metal=1", "fb-gpu=1", "fb-bgra=1", "gpu-dcvs=1", "gpu-addon=1", "timebase-hz=24000000", "ca-triple-buffer=1", "ca-free-wakeup=1", "uefi-watchdog=1", "ci-mps=0", "native-metal-v2=1"]
 
 # WindowServer presents 8-bit BGRA, which the display pipes scan out directly, instead of half float converted by the GPU each frame:
 # QuartzCore's IOMFBDisplay::framebuffer_pixel_format (26C5035r, dyld_shared_cache_arm64e.03 file offset 0x5de1134) keeps 'RGhA' on
@@ -263,6 +264,7 @@ ramdisk_max_bytes = 199229440
 # The 6 GiB bootstrap window spans the high bank. DarwinBoot lists the holes
 # and firmware reservations so XNU skips them when creating VM pages.
 "owned_memory_size" = "0x180000000"
+"owned_memory_max_size" = "0x280000000"
 "owned_memory_excluded_ranges" = 64
 # DarwinBoot records where the payload RAM disk and the entry's initrd buffer lie in the firmware's memory map
 # (sysctl kern.boot_payload_memory).
@@ -275,14 +277,14 @@ ramdisk_max_bytes = 199229440
 ["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]
 "target" = "macos27"
 "build" = "26C5035r"
-# The Adreno Metal plugin (macos27 build) in the payload's addon, with the boot shim: the kernel writes it to /Library/GPUBundles.
+# The macOS lab supplies the signed R16 NativeMetal addon for /Library/GPUBundles.
 "gpu_addon" = true
 # The macOS seed keeps the Data template's owners, so it is made as root (runtime.py prints the command).
 "data_seed_tool" = "scripts/make-macos-data-seed.py"
 "skip_setup" = false
 # The persistent Data store sits below the 1 GiB log reserve at the end of userdata and must clear the root image
-# (16.4 GiB with OS, SystemOS, App and their .vroot tables). 215 GiB overlapped it by 36 MiB; 210 GiB leaves 5 GiB.
-"data_gib" = 210
+# (16.4 GiB with OS, SystemOS, App and their .vroot tables) on the 128 GB conversion.
+"data_gib" = 85
 # The owner apfs_boot_util for the read-only root container (launchd mount-phase-1/2), with apfs-boot-shim=1.
 "boot_shims" = true
 # The audio server plug-in as a macOS driver bundle in /Library/Audio/Plug-Ins/HAL (Library/ files of the addon).
