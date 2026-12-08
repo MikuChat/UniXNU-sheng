@@ -151,7 +151,10 @@ jobs:
           ./unixnu fetch --os macos-27
           python3 ../device/scripts/prepare-macos-install.py
       - name: Build the signed NativeMetal GPU addon
-        run: python3 device/scripts/build-native-metal-r16.py --core UniXNU --native NativeMetal --out native-out
+        run: |
+          git -C NativeMetal apply --check ../device/patches/native-metal-macos-render-pass-descriptor.patch
+          git -C NativeMetal apply ../device/patches/native-metal-macos-render-pass-descriptor.patch
+          python3 device/scripts/build-native-metal-r16.py --core UniXNU --native NativeMetal --out native-out
       - name: Build macOS boot and payload
         id: build-images
         working-directory: device

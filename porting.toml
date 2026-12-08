@@ -27,7 +27,7 @@ result = "Implementation and configuration described in this section"
 [[area.evidence]]
 kind = "source"
 reference = ".github/workflows/macos-lab.yml"
-result = "The macOS update pins the official UniXNU, NativeMetal and sheng UEFI revisions. The workflow uses Rust 1.98.0 with rust-src for the arm64e addon."
+result = "The macOS update pins the official UniXNU, NativeMetal and sheng UEFI revisions. The workflow uses Rust 1.98.0 with rust-src for the arm64e addon and applies the upstream macOS render-pass compile fix to the pinned NativeMetal sources."
 
 
 [[area.evidence]]
@@ -259,7 +259,7 @@ result = "Implementation and configuration described in this section"
 [[area.evidence]]
 kind = "source"
 reference = ".github/workflows/macos-lab.yml"
-result = "The macOS update validates a byte-identical installed root image, the 128 GB userdata geometry, the existing 85 GiB Data volume UUID and its original seed before publishing the boot update."
+result = "The macOS update validates a byte-identical installed root image, the 128 GB userdata geometry, the existing 85 GiB Data volume UUID and its original seed before publishing. The signed addon build applies the upstream NativeMetal compile fix before these checks."
 
 [[area.evidence]]
 kind = "host"
@@ -559,7 +559,7 @@ result = "Cover pointer reports use their arrival timestamps; a gap above 60 ms 
 id = "gpu"
 status = "implemented"
 components = ["Adreno740", "AdrenoMetal", "AirNir", "Sm8550Platform", "AdrenoPM4", "AdrenoFirmware", "ArmSmmu4K"]
-paths = ["package/*Gpu*", "package/*Gmu*", "package/*Adreno*", "package/audit-adreno*", "scripts/*adreno*", "scripts/*gpu*", "scripts/*metal*", "scripts/*turnip*", "scripts/*air*", "package/GpuMemoryPool.cpp", "scripts/build-native-metal-r16.py"]
+paths = ["package/*Gpu*", "package/*Gmu*", "package/*Adreno*", "package/audit-adreno*", "scripts/*adreno*", "scripts/*gpu*", "scripts/*metal*", "scripts/*turnip*", "scripts/*air*", "package/GpuMemoryPool.cpp", "scripts/build-native-metal-r16.py", "patches/native-metal-macos-render-pass-descriptor.patch"]
 inputs = ["A740 GPU/GMU registers, GPU SMMU streams 0/1 and GMU stream 5, signed ZAP firmware and board power votes.", "Turnip, metal2vulkan, AIR translation and the selected OS GPU/Metal ABI."]
 configuration = ["Select Adreno740, AdrenoMetal and AirNir; shared SM8550 operations arrive through component dependencies.", "Board scripts combine shared GMU code with package/ShengGmuVotes.c.", "gpu-preempt defaults to 2: requested high priorities use ring 0, normal/low work uses ring 1. Mode 1 sends only low/background to ring 1; mode 0 selects one ring."]
 procedure = ["Qualify power, firmware, SMMU and GMU startup before command submission.", "Check memory mapping, command completion and a known rendered image before staging the Metal plugin."]
@@ -572,6 +572,11 @@ next_action = ["Qualify concurrent Metal clients, repeated preemption, rendered 
 kind = "source"
 reference = "scripts/build-native-metal-r16.py"
 result = "The current official NativeMetal source f884d7ea uses an arm64e-apple-darwin Rust FFI and standard library. The builder checks the archive, applies the core PAC rewrite and stages the stripped executable for signing. Xcode debug symbols stay outside the boot addon."
+
+[[area.evidence]]
+kind = "source"
+reference = "patches/native-metal-macos-render-pass-descriptor.patch"
+result = "The macOS build backports the Objective-C++ hunk from NativeMetal 72721e42. The encoder reads the OpenGL-mode property from its render-pass descriptor parameter."
 
 [[area.evidence]]
 kind = "host"
@@ -1043,7 +1048,7 @@ next_action = ["Attach artifact paths and exact source revisions to the next ima
 [[area.evidence]]
 kind = "source"
 reference = ".github/workflows/macos-lab.yml"
-result = "The macOS update assembles the signed arm64e NativeMetal addon and China ABL boot image. Publication pairs the boot image with the verified compatibility record for the installed root and Data volume."
+result = "The macOS update applies the verified NativeMetal descriptor patch before assembling the signed arm64e addon and China ABL boot image. Publication pairs the boot image with the verified compatibility record for the installed root and Data volume."
 
 [[area.evidence]]
 kind = "source"

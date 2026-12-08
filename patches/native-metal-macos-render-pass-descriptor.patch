@@ -1,0 +1,17 @@
+Backport the Objective-C++ fix from UniXNU/NativeMetal 72721e42c3b943c3dc0a0b46ad97ef3c4d8eae8a.
+
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index a915329..5955b4b 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -22763,8 +22763,8 @@ static inline void nm_v2_tex_ensure_pod(NMV2Texture *tex) {
+     enc->_viewportTransformEnabled = YES;
+     {
+         SEL glModeSel = sel_registerName("openGLModeEnabled");
+-        if (descriptor && [descriptor respondsToSelector:glModeSel]) {
+-            enc->_passOpenGLModeEnabled = ((BOOL (*)(id, SEL))objc_msgSend)(descriptor, glModeSel);
++        if (desc && [desc respondsToSelector:glModeSel]) {
++            enc->_passOpenGLModeEnabled = ((BOOL (*)(id, SEL))objc_msgSend)(desc, glModeSel);
+         } else {
+             enc->_passOpenGLModeEnabled = NO;
+         }
