@@ -16,8 +16,8 @@ import struct
 import subprocess
 import sys
 
-NATIVE_METAL_REVISION = 'f884d7ea60213e366d6b3da4d3427ac151b41ad2'
-CORE_REVISION = 'f383c9fad229bee0e9b2161fd05c6eaf78bc858e'
+NATIVE_METAL_REVISION = 'e6fc48081f8ccf01c17d11fe4aabb98128549158'
+CORE_REVISION = '0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff'
 MESA_REVISION = '85fda3b36405bcaea8bffc64aa4f2651dc90770d'
 
 p=argparse.ArgumentParser(description=__doc__)

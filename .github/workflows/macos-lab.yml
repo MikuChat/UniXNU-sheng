@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: f383c9fad229bee0e9b2161fd05c6eaf78bc858e
+          ref: 0ae5817064e64896e2bdb1b73ec5bbce6d7d68ff
           path: UniXNU
           submodules: recursive
           persist-credentials: false
@@ -53,7 +53,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/NativeMetal
-          ref: f884d7ea60213e366d6b3da4d3427ac151b41ad2
+          ref: e6fc48081f8ccf01c17d11fe4aabb98128549158
           path: NativeMetal
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -151,10 +151,7 @@ jobs:
           ./unixnu fetch --os macos-27
           python3 ../device/scripts/prepare-macos-install.py
       - name: Build the signed NativeMetal GPU addon
-        run: |
-          git -C NativeMetal apply --check ../device/patches/native-metal-macos-render-pass-descriptor.patch
-          git -C NativeMetal apply ../device/patches/native-metal-macos-render-pass-descriptor.patch
-          python3 device/scripts/build-native-metal-r16.py --core UniXNU --native NativeMetal --out native-out
+        run: python3 device/scripts/build-native-metal-r16.py --core UniXNU --native NativeMetal --out native-out
       - name: Build macOS boot and payload
         id: build-images
         working-directory: device
